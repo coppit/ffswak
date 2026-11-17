@@ -66,7 +66,8 @@ FFMPEG = 'ffmpeg'
 #-----------------------------------------------------------------------------------------------------------------------
 
 import argparse, atexit, copy, datetime, ffmpeg, humanize, math, os, psutil, random
-import re, select, shlex, shutil, signal, stat, subprocess, sys, tempfile, threading, time
+import re, select, shlex, shutil, signal, stat, subprocess, sys, tempfile, threading, time, tomllib
+from importlib.metadata import PackageNotFoundError, version
 
 from collections import namedtuple
 from enum import Enum
@@ -1354,6 +1355,16 @@ def classify_idet_output(output):
 
 #=======================================================================================================================
 
+def package_version():
+    try:
+        return version('ffswak')
+    except PackageNotFoundError:
+        # Support running a source checkout before installing the package.
+        with open(os.path.join(os.path.dirname(__file__), 'pyproject.toml'), 'rb') as metadata:
+            return tomllib.load(metadata)['project']['version']
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 def global_options_parser():
     usage = '%(prog)s [global options] -- [per-file options] input_file [time_ranges ...] ' \
         '[ [per-file options] input_file [time_ranges... ] ... ]'
@@ -1389,6 +1400,8 @@ def global_options_parser():
     global_group.add_argument('-d', '--debug', default=False, action='store_true', help='Enable debugging messages')
 
     global_group.add_argument('--help', action='help', help='Show this help message and exit.')
+    global_group.add_argument('--version', action='version', version=f'%(prog)s {package_version()}',
+        help='Show the package version and exit.')
 
     clip_group = parser.add_argument_group('Video Options',
         description='Options for videos. Can be specified at the global or per-video level.')
@@ -3226,8 +3239,8 @@ def check_stabilization_support(video):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def main():
-    # Let argparse render help without requiring FFmpeg to be installed.
-    if '--help' not in sys.argv:
+    # Let argparse render help and version without requiring FFmpeg to be installed.
+    if not any(option in sys.argv for option in ('--help', '--version')):
         check_external_programs()
 
     video = parse_arguments()

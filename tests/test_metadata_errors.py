@@ -454,3 +454,25 @@ def test_progress_display_stops_before_failure_diagnostics(app, monkeypatch):
     assert live.transient
     assert events[0] == 'stop'
     assert 'diagnostic' in events[1:]
+
+
+def test_version_exits_without_input_or_ffmpeg(app, monkeypatch, capsys):
+    monkeypatch.setattr(app, 'package_version', lambda: '1.2.3')
+    monkeypatch.setattr(app.sys, 'argv', ['ffswak', '--version'])
+    monkeypatch.setattr(app.shutil, 'which', lambda program: None)
+    with pytest.raises(SystemExit) as result:
+        app.main()
+    assert result.value.code == 0
+    assert capsys.readouterr().out == 'ffswak 1.2.3\n'
+
+
+def test_version_falls_back_to_source_metadata(app, monkeypatch):
+    import tomllib
+
+    def not_installed(name):
+        raise app.PackageNotFoundError(name)
+
+    monkeypatch.setattr(app, 'version', not_installed)
+    with (ROOT / 'pyproject.toml').open('rb') as metadata:
+        expected = tomllib.load(metadata)['project']['version']
+    assert app.package_version() == expected
