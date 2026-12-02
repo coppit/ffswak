@@ -61,6 +61,15 @@ AUDIO_COPY_CODECS_BY_EXTENSION = {
 }
 FLEXIBLE_AUDIO_COPY_EXTENSIONS = {'.mka', '.mkv'}
 
+# The same applies to the video stream when falling back to copying it. For example, MP4 can't hold WMV2 video.
+VIDEO_COPY_CODECS_BY_EXTENSION = {
+    '.m4v': {'h264', 'hevc', 'mpeg4'},
+    '.mov': {'h264', 'hevc', 'mpeg4', 'av1', 'prores'},
+    '.mp4': {'h264', 'hevc', 'mpeg4', 'av1', 'vp9'},
+    '.webm': {'vp8', 'vp9', 'av1'},
+}
+FLEXIBLE_VIDEO_COPY_EXTENSIONS = {'.mkv'}
+
 FFMPEG = 'ffmpeg'
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -563,6 +572,9 @@ class Video(list):
         if non_rotation_filters:
             return False
 
+        if not self.output_container_supports_video_codec:
+            return False
+
         return True
 
         # The following gets more into "should encode". I did some testing to see if there was a good heuristic for when
@@ -585,6 +597,16 @@ class Video(list):
 #            return False
 #
 #        return True
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    @property
+    def output_container_supports_video_codec(self):
+        video_codec = getattr(self[0], 'video_codec', None)
+        output_extension = self.output_extension
+
+        return output_extension in FLEXIBLE_VIDEO_COPY_EXTENSIONS or \
+            video_codec in VIDEO_COPY_CODECS_BY_EXTENSION.get(output_extension, set())
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -985,6 +1007,7 @@ class Clip:
         self.input_dims, self.input_duration, self.source_metadata = None, None, None
         self.video_bitrate, self.audio_bitrate, self.avg_frame_rate = None, None, None
         self.audio_stream_index, self.audio_codec = None, None
+        self.video_codec = None
         self.color_space = None
 
         try:
@@ -1025,6 +1048,7 @@ class Clip:
                 video_bitrate = stream.get('bit_rate', format_info.get('bit_rate'))
                 self.video_bitrate = self._probe_int(video_bitrate, self.input_file, 'video bitrate')
 
+                self.video_codec = stream.get('codec_name')
                 self.pixel_format = self._probe_string(stream.get('pix_fmt'), self.input_file, 'video pixel format')
                 self.color_space = stream.get('color_space')
 
@@ -3054,6 +3078,9 @@ def copy_video(video):
         return False
 
     if not video.can_copy_video:
+        if video.max_video_bitrate is not None and not video.output_container_supports_video_codec:
+            cprint(f'[violet]Keeping the encoded file, since {video[0].video_codec} video can\'t be copied into a '
+                f'{video.output_extension} file[/]')
         return True
 
     clip = video[0]

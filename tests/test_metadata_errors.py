@@ -489,6 +489,35 @@ def test_version_falls_back_to_source_metadata(app, monkeypatch):
     assert app.package_version() == expected
 
 
+def test_video_copy_requires_a_codec_supported_by_the_output_container(app):
+    video = app.Video('/tmp', 'output.mp4', app.Dimensions(320, 240), 24)
+    video.append(SimpleNamespace(video_bitrate=500000, audio_bitrate=None, video_codec='wmv2', video_filters=[],
+        audio_filters=[]))
+    assert not video.can_copy_video
+
+    video[0].video_codec = 'h264'
+    assert video.can_copy_video
+
+    video[0].video_codec = 'wmv2'
+    video._requested_output_file = 'output.mkv'
+    assert video.can_copy_video
+
+
+def test_incompatible_video_codec_keeps_the_encoded_file(app, monkeypatch, tmp_path):
+    encoded = tmp_path / 'output.mp4'
+    encoded.write_bytes(b'encoded')
+    video = app.Video(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
+    video.append(SimpleNamespace(video_bitrate=500000, audio_bitrate=None, video_codec='wmv2', video_filters=[],
+        audio_filters=[], input_file=str(tmp_path / 'input.wmv')))
+    video._output_file = str(encoded)
+    messages = []
+    monkeypatch.setattr(app, 'cprint', lambda message: messages.append(message))
+    monkeypatch.setattr(app, 'run_ffmpeg', lambda *args, **kwargs: pytest.fail('ffmpeg should not run'))
+    app.copy_video(video)
+    assert encoded.read_bytes() == b'encoded'
+    assert "wmv2 video can't be copied" in ' '.join(messages)
+
+
 def test_failed_video_copy_keeps_the_encoded_file(app, monkeypatch, tmp_path):
     encoded = tmp_path / 'output.mp4'
     encoded.write_bytes(b'encoded')
