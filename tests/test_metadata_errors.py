@@ -487,3 +487,29 @@ def test_version_falls_back_to_source_metadata(app, monkeypatch):
     with (ROOT / 'pyproject.toml').open('rb') as metadata:
         expected = tomllib.load(metadata)['project']['version']
     assert app.package_version() == expected
+
+
+def test_failed_video_copy_keeps_the_encoded_file(app, monkeypatch, tmp_path):
+    encoded = tmp_path / 'output.mp4'
+    encoded.write_bytes(b'encoded')
+    video = app.Video(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
+    video.append(SimpleNamespace(video_bitrate=500000, audio_bitrate=None, video_codec='h264', video_filters=[],
+        audio_filters=[], input_file=str(tmp_path / 'input.mov')))
+    video._output_file = str(encoded)
+    copy_targets = []
+
+    def failing_ffmpeg(command, output_file, *args, **kwargs):
+        copy_targets.append(output_file)
+        with open(output_file, 'wb') as partial:
+            partial.write(b'partial')
+        app.cleanup_output_file(output_file)
+        raise SystemExit(1)
+
+    monkeypatch.setattr(app, 'cprint', lambda message: None)
+    monkeypatch.setattr(app, 'build_copy_command', lambda video: video.output_file)
+    monkeypatch.setattr(app, 'compile_output_command', lambda f_output, video, **kwargs: ['ffmpeg', f_output])
+    monkeypatch.setattr(app, 'run_ffmpeg', failing_ffmpeg)
+    app.copy_video(video)
+    assert encoded.read_bytes() == b'encoded'
+    assert copy_targets and copy_targets[0] != str(encoded)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ['output.mp4']

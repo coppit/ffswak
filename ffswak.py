@@ -2321,12 +2321,13 @@ class TemporaryFiles:
     def __init__(self):
         self.paths = []
 
-    def create(self, input_file, extension=None):
+    def create(self, input_file, extension=None, directory=None):
         basename = os.path.basename(input_file)
         root, input_extension = os.path.splitext(basename)
         suffix = extension if extension is not None else input_extension
 
-        temporary_file = tempfile.NamedTemporaryFile(mode='w+', prefix=f'{root}-', suffix=suffix, delete=False)
+        temporary_file = tempfile.NamedTemporaryFile(mode='w+', prefix=f'{root}-', suffix=suffix, delete=False,
+            dir=directory)
         temporary_file.close()
         self.paths.append(temporary_file.name)
         os.remove(temporary_file.name)
@@ -3068,19 +3069,35 @@ def copy_video(video):
         shutil.copy2(clip.input_file, video.output_file)
         return False
 
-    f_output = build_copy_command(video)
+    # Write the copy beside the encoded file, and only replace the encoded file once the copy succeeds. That way a copy
+    # failure still leaves the user with a usable (if larger) output.
+    encoded_file = video.output_file
+    copied_file = _temporary_files.create(encoded_file, directory=os.path.dirname(encoded_file))
 
-    dprint_command('Copy command', compile_output_command(f_output, video))
+    video._output_file = copied_file
+    try:
+        f_output = build_copy_command(video)
+        command = compile_output_command(f_output, video, overwrite_output=True)
+    finally:
+        video._output_file = encoded_file
+
+    dprint_command('Copy command', command)
 
     if _debug:
         dprint('<Skipping ffmpeg copy command>')
         return False
 
-    cprint(f"[violet]Deleting the encoded file and re-running ffmpeg, copying the video stream to avoid quality loss")
+    cprint(f"[violet]Re-running ffmpeg, copying the video stream to avoid quality loss")
 
-    run_ffmpeg(compile_output_command(f_output, video, overwrite_output=True), video.output_file)
+    try:
+        run_ffmpeg(command, copied_file)
+    except SystemExit:
+        cprint(f'[yellow1]WARNING[/]: Copying the video stream failed. Keeping the encoded file.')
+        return True
 
-    os.utime(video.output_file,
+    os.replace(copied_file, encoded_file)
+
+    os.utime(encoded_file,
         (os.path.getatime(video[0].input_file), parse_to_dtu(video.output_creation_time).timestamp()))
 
     return True
