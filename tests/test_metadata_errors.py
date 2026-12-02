@@ -477,6 +477,21 @@ def test_no_arguments_shows_help_without_ffmpeg(app, monkeypatch, capsys):
     assert '--help' in out
 
 
+def test_ffmpeg_does_not_read_keyboard_input(app, monkeypatch):
+    # An accidental "q" made ffmpeg stop early and exit 0, so a truncated encode looked complete.
+    launches = []
+    real_popen = app.subprocess.Popen
+
+    def recording_popen(*args, **kwargs):
+        launches.append(kwargs)
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(app.subprocess, 'Popen', recording_popen)
+    stdout, _ = app.run_ffmpeg([sys.executable, '-c', 'import sys; print(repr(sys.stdin.read()))'], None)
+    assert launches[0]['stdin'] == app.subprocess.DEVNULL
+    assert stdout == ["''"]
+
+
 def test_version_falls_back_to_source_metadata(app, monkeypatch):
     import tomllib
 

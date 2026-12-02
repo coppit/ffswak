@@ -2802,6 +2802,9 @@ def run_ffmpeg(command, output_file, progress=None, progress_callback=None, pack
 
     process = subprocess.Popen(
         command,
+        # Keep ffmpeg away from the terminal. Otherwise an accidental "q" makes ffmpeg stop early and exit successfully,
+        # leaving a truncated output that looks like a complete encode.
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         pass_fds=tuple(packet_tally.writers) if packet_tally else (),
