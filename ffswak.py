@@ -3239,6 +3239,10 @@ def check_stabilization_support(video):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def main():
+    # With no arguments at all, show the help rather than an error about missing inputs.
+    if len(sys.argv) == 1:
+        sys.argv.append('--help')
+
     # Let argparse render help and version without requiring FFmpeg to be installed.
     if not any(option in sys.argv for option in ('--help', '--version')):
         check_external_programs()

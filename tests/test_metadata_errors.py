@@ -466,6 +466,17 @@ def test_version_exits_without_input_or_ffmpeg(app, monkeypatch, capsys):
     assert capsys.readouterr().out == 'ffswak 1.2.3\n'
 
 
+def test_no_arguments_shows_help_without_ffmpeg(app, monkeypatch, capsys):
+    monkeypatch.setattr(app.sys, 'argv', ['ffswak'])
+    monkeypatch.setattr(app.shutil, 'which', lambda program: None)
+    with pytest.raises(SystemExit) as result:
+        app.main()
+    assert result.value.code == 0
+    out = capsys.readouterr().out
+    assert out.startswith('usage:')
+    assert '--help' in out
+
+
 def test_version_falls_back_to_source_metadata(app, monkeypatch):
     import tomllib
 
