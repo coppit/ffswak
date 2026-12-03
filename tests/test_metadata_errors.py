@@ -557,3 +557,95 @@ def test_failed_video_copy_keeps_the_encoded_file(app, monkeypatch, tmp_path):
     assert encoded.read_bytes() == b'encoded'
     assert copy_targets and copy_targets[0] != str(encoded)
     assert sorted(path.name for path in tmp_path.iterdir()) == ['output.mp4']
+
+
+@pytest.mark.parametrize('line, expected', [
+    ('frame=  10 fps=0.0 q=28.0 size=     256KiB time=00:00:01.00 bitrate=...', 256 * 1024),
+    ('size=    1024kB time=00:00:02.00', 1024 * 1024),
+    ('frame= 900 Lsize=    4259KiB time=00:00:30.00', 4259 * 1024),
+    ('size=N/A time=00:00:01.00', None),
+    ('Press [q] to stop', None),
+])
+def test_output_size_is_read_from_ffmpeg_progress(app, line, expected):
+    assert app.output_size_completion(line) == expected
+
+
+def test_packet_tally_reports_source_bytes_before_a_time(app):
+    tally = SimpleNamespace(bytes_by_second=[{0: 100, 1: 200, 3: 400}])
+    assert app.SourcePacketTally.bytes_before(tally, 0, 1.5) == 200
+    assert app.SourcePacketTally.bytes_before(tally, 0, 10) == 700
+
+
+def _estimator_video(app, tmp_path, duration=100):
+    source = tmp_path / 'input.mp4'
+    source.write_bytes(b'x' * 1000)
+    video = app.Video(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
+    video.append(SimpleNamespace(input_file=str(source), start=0, end=duration, input_duration=duration, speedup=1,
+        reverse=False, output_duration=duration, transition_duration=0, index=0))
+    video.clips_adjusted = True
+    return video
+
+
+class _FakeTally:
+    """Source bytes arrive at a steady 10 bytes per second."""
+
+    def __init__(self):
+        self.expected_streams = {0: 2}
+        self.latest_time = [None]
+
+    def bytes_before(self, index, source_time):
+        return 10.0 * source_time
+
+
+def test_size_estimate_extrapolates_the_recent_compression_ratio(app, tmp_path):
+    video = _estimator_video(app, tmp_path)
+    tally = _FakeTally()
+    estimator = app.OutputSizeEstimator(video, tally)
+    assert estimator.enabled and estimator.window == 20
+
+    # The output uses 15 bytes per second of video, so the 1000-byte source should become about 1500 bytes.
+    for second in range(1, 26):
+        tally.latest_time[0] = second + estimator.TALLY_MARGIN_SECONDS
+        estimator.update(second, 15.0 * second)
+
+    assert estimator.estimate == pytest.approx(1500)
+    assert '50% larger' in estimator.describe().plain
+
+
+def test_size_estimate_waits_for_the_window_and_the_packet_tally(app, tmp_path):
+    video = _estimator_video(app, tmp_path)
+    tally = _FakeTally()
+    estimator = app.OutputSizeEstimator(video, tally)
+
+    # Before the tally has counted anything, nothing can be compared.
+    assert estimator.update(5, 50) is None
+
+    for second in range(1, estimator.MIN_ENCODED_SECONDS):
+        tally.latest_time[0] = second + estimator.TALLY_MARGIN_SECONDS
+        assert estimator.update(second, 5.0 * second) is None
+    assert estimator.describe().plain == ''
+
+
+def test_size_estimate_starts_before_long_videos_reach_the_full_window(app, tmp_path):
+    # A two-hour video has a six-minute window, but an estimate should appear after the minimum.
+    video = _estimator_video(app, tmp_path, duration=7200)
+    video[0].input_file = str(tmp_path / 'long.mp4')
+    (tmp_path / 'long.mp4').write_bytes(b'x' * 72000)
+    tally = _FakeTally()
+    estimator = app.OutputSizeEstimator(video, tally)
+    assert estimator.window == 360
+
+    for second in range(1, estimator.MIN_ENCODED_SECONDS + 1):
+        tally.latest_time[0] = second + estimator.TALLY_MARGIN_SECONDS
+        estimator.update(second, 5.0 * second)
+
+    # Half the source's 10 bytes per second, so about half of the 72000-byte source.
+    assert estimator.estimate == pytest.approx(36000)
+
+
+def test_size_estimate_is_disabled_for_short_or_multi_clip_videos(app, tmp_path):
+    assert not app.OutputSizeEstimator(_estimator_video(app, tmp_path, duration=15), _FakeTally()).enabled
+
+    video = _estimator_video(app, tmp_path)
+    video.append(SimpleNamespace(**{**vars(video[0]), 'index': 1}))
+    assert not app.OutputSizeEstimator(video, _FakeTally()).enabled

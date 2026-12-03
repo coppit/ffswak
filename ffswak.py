@@ -2722,6 +2722,9 @@ class SourcePacketTally:
         self.expected_streams = {}
         self.seen_streams = {}
         self.intervals = [(FractionBase(str(clip.start)), FractionBase(str(clip.end))) for clip in video]
+        # Source bytes per whole second of source time, and the latest source time seen, for live size estimates
+        self.bytes_by_second = [{} for _ in video]
+        self.latest_time = [None] * len(video)
 
         try:
             inputs = [command[i + 1] for i, arg in enumerate(command[:-1]) if arg == '-i']
@@ -2761,22 +2764,49 @@ class SourcePacketTally:
             elif line and not line.startswith('#'):
                 stream, _, pts, duration, size, *_ = line.split(',')
                 stream, pts, duration, size = int(stream), int(pts), int(duration), int(size)
+
                 if pts == -(1 << 63) or size < 0:
                     raise ValueError('Missing timestamp or invalid packet size')
+
                 timestamp = pts * self.timebases[index, stream]
                 self.seen_streams[index].add(stream)
                 # Prorate only boundary packets, assuming uniform bytes over their duration.
                 # Keep rational byte totals until finish(), then round once per clip.
                 start, end = self.intervals[index]
+                packet_end = timestamp
+
                 if duration > 0:
                     packet_duration = duration * self.timebases[index, stream]
-                    overlap = max(0, min(end, timestamp + packet_duration) - max(start, timestamp))
-                    self.sizes[index] += size * overlap / packet_duration
+                    packet_end = timestamp + packet_duration
+                    overlap = max(0, min(end, packet_end) - max(start, timestamp))
+                    counted = size * overlap / packet_duration
                 elif start <= timestamp < end:
                     # Without a usable duration, retain the whole-packet PTS policy.
-                    self.sizes[index] += size
+                    counted = size
+                else:
+                    counted = 0
+
+                self.sizes[index] += counted
+
+                if counted:
+                    second = math.floor(max(start, timestamp))
+                    self.bytes_by_second[index][second] = self.bytes_by_second[index].get(second, 0) + counted
+
+                if self.latest_time[index] is None or packet_end > self.latest_time[index]:
+                    self.latest_time[index] = packet_end
         except (ValueError, KeyError, ZeroDivisionError):
             self.invalid.add(index)
+
+    def bytes_before(self, index, source_time):
+        """Approximate source bytes before source_time, spreading each second's bytes evenly over that second."""
+        whole_second = math.floor(source_time)
+        total = 0
+        for second, size in self.bytes_by_second[index].items():
+            if second < whole_second:
+                total += size
+            elif second == whole_second:
+                total += size * (source_time - whole_second)
+        return float(total)
 
     def finish(self):
         for index, clip in enumerate(self.video):
@@ -2934,7 +2964,155 @@ class TimeDescription(ProgressColumn):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def run_ffmpeg_with_progress(command, description, output_file, target_seconds, show_time, packet_tally=None):
+def output_size_completion(line):
+    match = re.search(r'\bL?size=\s*([0-9.]+)\s*(B|kB|KiB|MB|MiB|GB|GiB)\b', line)
+    if not match:
+        return None
+
+    # ffmpeg's historical "kB" also means 1024 bytes
+    multipliers = { 'B': 1, 'kB': 1024, 'KiB': 1024, 'MB': 1024**2, 'MiB': 1024**2, 'GB': 1024**3, 'GiB': 1024**3 }
+    return float(match.group(1)) * multipliers[match.group(2)]
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+class OutputSizeEstimator:
+    """Estimate the final output size while encoding.
+
+    Compare the bytes written over a recent window with the source bytes for the same span, and assume the rest of the
+    source compresses at that ratio. Content that is harder to compress is usually larger in the source too, so this
+    ratio is steadier than extrapolating the output bitrate alone. Only single, forward clips are supported, since
+    their output time maps directly onto source time.
+
+    The first estimate appears after MIN_ENCODED_SECONDS. Until then, the encoder's warm-up and individual keyframes
+    sway the ratio too much. The window then grows with the encode until it covers WINDOW_FRACTION of the video, and
+    slides from there.
+    """
+
+    # Covers at least two of x265's default keyframe intervals (250 frames) at 30 fps.
+    MIN_ENCODED_SECONDS = 20
+    WINDOW_FRACTION = 0.05
+    # Ignore the start, while the encoder fills its lookahead and before the muxer writes anything.
+    WARMUP_SECONDS = 5
+    # The packet tally trails ffmpeg's reported time by a second or so, and audio and video packets interleave. Stay
+    # this far behind the latest counted packet so that every packet before the comparison point has been counted.
+    TALLY_MARGIN_SECONDS = 1
+
+    def __init__(self, video, packet_tally):
+        self.tally = packet_tally
+        self.output_history = []
+        self.samples = []
+        self.estimate = None
+
+        clip = video[0]
+        self.window = max(self.MIN_ENCODED_SECONDS, self.WINDOW_FRACTION * video.output_duration)
+
+        # Short videos encode quickly anyway, and the minimum would cover most of them.
+        self.enabled = len(video) == 1 and not clip.reverse and 0 in packet_tally.expected_streams and \
+            self.MIN_ENCODED_SECONDS <= video.output_duration / 2
+
+        if not self.enabled:
+            return
+
+        self.start, self.speedup = clip.start, clip.speedup
+
+        # Match the baseline that encoded_file_not_much_smaller() uses where possible.
+        if (clip.start, clip.end) == (0, clip.input_duration):
+            self.baseline = os.path.getsize(clip.input_file)
+        else:
+            self.baseline = clip.overall_bitrate * (clip.end - clip.start)
+
+    def update(self, output_time, output_bytes):
+        if not self.enabled:
+            return None
+
+        self.output_history.append((output_time, output_bytes))
+
+        latest = self.tally.latest_time[0]
+        if latest is None:
+            return self.estimate
+
+        # Compare at the latest point both sides have fully reached, interpolating the output size there.
+        aligned_time = min(output_time, (float(latest) - self.TALLY_MARGIN_SECONDS - self.start) / self.speedup)
+        if aligned_time <= 0:
+            return self.estimate
+
+        aligned_output = self._output_bytes_at(aligned_time)
+        source_bytes = self.tally.bytes_before(0, self.start + aligned_time * self.speedup)
+        output_time, output_bytes = aligned_time, aligned_output
+
+        if self.samples and output_time <= self.samples[-1][0]:
+            return self.estimate
+
+        self.samples.append((output_time, output_bytes, source_bytes))
+
+        # Keep the newest sample at or before the start of the window as the window's starting point. Until the window
+        # reaches its full size, it covers everything encoded since the warm-up.
+        window_start = max(self.WARMUP_SECONDS, output_time - self.window)
+        while len(self.samples) > 1 and self.samples[1][0] <= window_start:
+            self.samples.pop(0)
+
+        if output_time < self.MIN_ENCODED_SECONDS:
+            return self.estimate
+
+        first_time, first_output, first_source = self.samples[0]
+        if source_bytes - first_source <= 0:
+            return self.estimate
+
+        ratio = (output_bytes - first_output) / (source_bytes - first_source)
+        self.estimate = output_bytes + ratio * max(0, self.baseline - source_bytes)
+
+        return self.estimate
+
+    def _output_bytes_at(self, output_time):
+        previous_time, previous_bytes = 0, 0
+        for sample_time, sample_bytes in self.output_history:
+            if sample_time >= output_time:
+                if sample_time == previous_time:
+                    return sample_bytes
+                fraction = (output_time - previous_time) / (sample_time - previous_time)
+                return previous_bytes + fraction * (sample_bytes - previous_bytes)
+            previous_time, previous_bytes = sample_time, sample_bytes
+        return previous_bytes
+
+    def describe(self):
+        if self.estimate is None:
+            return Text('')
+
+        difference = 100 * (self.estimate - self.baseline) / self.baseline
+        if difference > 0:
+            relation = f'{difference:.0f}% larger'
+        else:
+            relation = f'{-difference:.0f}% smaller'
+
+        if -difference < COPY_THRESHOLD:
+            style = 'red'
+        elif -difference < WARNING_THRESHOLD:
+            style = 'yellow1'
+        else:
+            style = 'green'
+
+        return Text(f'~{humanize.naturalsize(self.estimate)} ({relation})', style=style)
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+class EstimatedSizeColumn(ProgressColumn):
+    def __init__(self, estimator):
+        super().__init__()
+        self.estimator = estimator
+
+    def render(self, task: "Progress") -> Text:
+        description = self.estimator.describe()
+
+        # Hide the estimate, and its separator, before there is one and once the actual size is known.
+        if task.finished or not description.plain:
+            return Text('')
+
+        return Text('• ') + description
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+def run_ffmpeg_with_progress(command, description, output_file, target_seconds, show_time, packet_tally=None,
+        size_estimator=None):
     # Capture all output in a single buffer
     full_output_buffer = []
 
@@ -2946,7 +3124,8 @@ def run_ffmpeg_with_progress(command, description, output_file, target_seconds, 
             "•",
             TimeRemainingColumn(elapsed_when_finished=True, compact=True),
             TimeDescription()
-        ]
+        ] + \
+        ( [ EstimatedSizeColumn(size_estimator) ] if size_estimator is not None and size_estimator.enabled else [] )
 
     with Progress(*columns) as progress:
         task = progress.add_task(f'[violet]{description}', total=target_seconds)
@@ -2959,6 +3138,11 @@ def run_ffmpeg_with_progress(command, description, output_file, target_seconds, 
 
             if completed is None:
                 return
+
+            if size_estimator is not None:
+                output_bytes = output_size_completion(line)
+                if output_bytes is not None:
+                    size_estimator.update(completed, output_bytes)
 
             progress.update(task, completed=completed)
 
@@ -3066,7 +3250,8 @@ def encode_video(video):
 
     try:
         run_ffmpeg_with_progress(tally.command, 'Running ffmpeg to encode video...',
-            video.output_file, video.output_duration, True, packet_tally=tally)
+            video.output_file, video.output_duration, True, packet_tally=tally,
+            size_estimator=OutputSizeEstimator(video, tally))
         tally.finish()
     finally:
         tally.close()
