@@ -44,7 +44,9 @@ command confirms that the installed console script starts; normal operation also
    ```
 
 3. Run the manual package test above if you want to inspect the release artifact locally.
-4. Commit the version change and confirm that the `Package` workflow passes on GitHub.
+4. Commit the version change, including `uv.lock`, which `uv sync` updated to record the new version. The `Package`
+   workflow runs `uv sync --locked` and fails if the lockfile is out of date. Push and confirm that the workflow passes
+   on GitHub.
 5. Create and push the matching tag. For example, version `0.1.0` uses tag `v0.1.0`:
 
    ```sh
