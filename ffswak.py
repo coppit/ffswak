@@ -1,45 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The containers ffswak can write, by output filename extension. Omitted properties take the defaults in
-# OutputContainer below:
-#
-# - audio_only: Drop any video in the inputs.
-# - audio_encoder, audio_bitrate: Used when the audio can't be stream-copied. Lossless encoders take no bitrate. A
-#   container that names no encoder uses the configured audio_codec and audio_bitrate.
-# - lossless: Copy compatible audio regardless of its bitrate, since re-encoding it can't make it smaller.
-# - audio_copy_codecs, video_copy_codecs: Input codecs that can be stream-copied into the container. None means any.
-#   Keep these deliberately conservative: re-encoding a compatible-but-unlisted codec is preferable to producing an
-#   FFmpeg muxer failure. For example, MP4 can't hold WMV2 video.
-# - hvc1_tag: Tag HEVC video as hvc1, which macOS needs to show thumbnails and play it.
-# - ffmpeg_format: Override FFmpeg's choice of muxer from the extension.
-#
-# Opus gives the best audio quality for its size (128k is transparent for stereo music), AAC is the most widely
-# supported efficient codec, and MP3 plays nearly everywhere.
-OUTPUT_CONTAINERS = {
-    # Video containers. These use the configured video_codec, audio_codec and audio_bitrate.
-    '.mp4': dict(audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'vp9'},
-        hvc1_tag=True),
-    '.mov': dict(audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'prores'},
-        hvc1_tag=True),
-    # .m4v can contain HEVC in an MP4 container, but FFmpeg's extension guessing selects the legacy iPod muxer, which
-    # rejects HEVC.
-    '.m4v': dict(audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4'}, hvc1_tag=True,
-        ffmpeg_format='mp4'),
-    '.mkv': dict(audio_copy_codecs=None, video_copy_codecs=None),
-
-    # Audio-only containers
-    '.m4a': dict(audio_only=True, audio_copy_codecs={'aac', 'alac'}),
-    '.mp3': dict(audio_only=True, audio_encoder='libmp3lame', audio_bitrate='192k', audio_copy_codecs={'mp3'}),
-    '.opus': dict(audio_only=True, audio_encoder='libopus', audio_bitrate='128k', audio_copy_codecs={'opus'}),
-    '.flac': dict(audio_only=True, audio_encoder='flac', audio_bitrate=None, lossless=True,
-        audio_copy_codecs={'flac'}),
-    '.wav': dict(audio_only=True, audio_encoder='pcm_s16le', audio_bitrate=None, lossless=True,
-        audio_copy_codecs={'pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le'}),
-}
-
-#-----------------------------------------------------------------------------------------------------------------------
-
 import argparse, atexit, copy, datetime, ffmpeg, humanize, json, math, os, psutil, random
 import re, select, shlex, shutil, signal, stat, subprocess, sys, tempfile, textwrap, threading, time, tomllib
 from importlib.metadata import PackageNotFoundError, version
@@ -58,10 +19,33 @@ from dataclasses import dataclass, field, fields
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+# Require Python 3.11 so installations receive a currently supported interpreter.
+MIN_PYTHON_MAJOR = 3
+MIN_PYTHON_MINOR = 11
+
+if sys.version_info < (MIN_PYTHON_MAJOR, MIN_PYTHON_MINOR):
+    sys.exit(f"Error: This script requires Python {MIN_PYTHON_MAJOR}.{MIN_PYTHON_MINOR} or newer. "
+             f"You are running Python {sys.version.split(' ')[0]}.")
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 # A recognized audio stream can omit its bit rate, particularly in Matroska. Zero is a sentinel for that case: it is
 # enough to retain or stream-copy the audio, while a filtered stream is re-encoded at the configured AAC bitrate.
 UNKNOWN_AUDIO_BITRATE = 0
 
+#-----------------------------------------------------------------------------------------------------------------------
+
+# A container ffswak can write, identified by its output filename extension. Its properties:
+#
+# - audio_only: Drop any video in the inputs.
+# - audio_encoder, audio_bitrate: Used when the audio can't be stream-copied. Lossless encoders take no bitrate. A
+#   container that names no encoder uses the configured audio_codec and audio_bitrate.
+# - lossless: Copy compatible audio regardless of its bitrate, since re-encoding it can't make it smaller.
+# - audio_copy_codecs, video_copy_codecs: Input codecs that can be stream-copied into the container. None means any.
+#   Keep these deliberately conservative: re-encoding a compatible-but-unlisted codec is preferable to producing an
+#   FFmpeg muxer failure. For example, MP4 can't hold WMV2 video.
+# - hvc1_tag: Tag HEVC video as hvc1, which macOS needs to show thumbnails and play it.
+# - ffmpeg_format: Override FFmpeg's choice of muxer from the extension.
 @dataclass(frozen=True)
 class OutputContainer:
     extension: str
@@ -89,16 +73,34 @@ class OutputContainer:
     def can_copy_video_codec(self, codec):
         return self.video_copy_codecs is None or codec in self.video_copy_codecs
 
-OUTPUT_CONTAINERS = {extension: OutputContainer(extension, **properties)
-    for extension, properties in OUTPUT_CONTAINERS.items()}
+# The containers ffswak can write, by output filename extension. Omitted properties take the defaults in
+# OutputContainer.
+#
+# Opus gives the best audio quality for its size (128k is transparent for stereo music), AAC is the most widely
+# supported efficient codec, and MP3 plays nearly everywhere.
+OUTPUT_CONTAINERS = {container.extension: container for container in (
+    # Video containers. These use the configured video_codec, audio_codec and audio_bitrate.
+    OutputContainer('.mp4', audio_copy_codecs={'aac', 'alac'},
+        video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'vp9'}, hvc1_tag=True),
+    OutputContainer('.mov', audio_copy_codecs={'aac', 'alac'},
+        video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'prores'}, hvc1_tag=True),
+    # .m4v can contain HEVC in an MP4 container, but FFmpeg's extension guessing selects the legacy iPod muxer, which
+    # rejects HEVC.
+    OutputContainer('.m4v', audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4'},
+        hvc1_tag=True, ffmpeg_format='mp4'),
+    OutputContainer('.mkv', audio_copy_codecs=None, video_copy_codecs=None),
 
-# Require Python 3.11 so installations receive a currently supported interpreter.
-MIN_PYTHON_MAJOR = 3
-MIN_PYTHON_MINOR = 11
-
-if sys.version_info < (MIN_PYTHON_MAJOR, MIN_PYTHON_MINOR):
-    sys.exit(f"Error: This script requires Python {MIN_PYTHON_MAJOR}.{MIN_PYTHON_MINOR} or newer. "
-             f"You are running Python {sys.version.split(' ')[0]}.")
+    # Audio-only containers
+    OutputContainer('.m4a', audio_only=True, audio_copy_codecs={'aac', 'alac'}),
+    OutputContainer('.mp3', audio_only=True, audio_encoder='libmp3lame', audio_bitrate='192k',
+        audio_copy_codecs={'mp3'}),
+    OutputContainer('.opus', audio_only=True, audio_encoder='libopus', audio_bitrate='128k',
+        audio_copy_codecs={'opus'}),
+    OutputContainer('.flac', audio_only=True, audio_encoder='flac', audio_bitrate=None, lossless=True,
+        audio_copy_codecs={'flac'}),
+    OutputContainer('.wav', audio_only=True, audio_encoder='pcm_s16le', audio_bitrate=None, lossless=True,
+        audio_copy_codecs={'pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le'}),
+)}
 
 #-----------------------------------------------------------------------------------------------------------------------
 
