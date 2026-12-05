@@ -11,6 +11,7 @@ Things you can do:
 * Rotate a video, automatically zooming so that there are no black spaces on the sides
 * Stabilize a shaky video
 * Crop to zoom in on part of a video
+* Color grade a video with a LUT, such as an underwater LUT pack for iPhone
 * Re-encode video using the HEVC encoder (h265), and audio using AAC
 * Extract the audio from a video, or convert audio, as MP3, AAC, Opus, FLAC or WAV
 
@@ -176,6 +177,37 @@ ffswak -- input.mov 0-10 -cs .5 -cl bc -s .5 input.mov 10-15 input.mov 15-20
 For a 5-second clip in the middle, slow it down 50% and crop it to be 50% of the original size, centered on the bottom
 center of the original image.
 
+## Example 7: Color grading with a LUT
+
+```sh
+ffswak -L "iPhone LUT Blue Water.cube" dive.mov
+```
+
+Apply a 3D LUT (a `.cube` file, or `.3dl`, `.dat`, `.m3d` or `.csp`) to grade the colors. Like other per-file options,
+it can apply to all inputs or just one: `ffswak -- -L warm.cube reef.mov shark.mov` grades only `reef.mov`. The LUT is
+applied after stabilization analysis, so it doesn't affect motion detection, and before scaling.
+
+A LUT is made for one kind of video, but a `.cube` file doesn't say which, so tell ffswak with `--lut-input`:
+
+| `--lut-input` | Video the LUT expects |
+| --- | --- |
+| `hlg` | HDR video as iPhones record it by default (HLG). This is the default. |
+| `pq` | HDR10 (PQ) video. |
+| `sdr` | Standard (Rec.709) video, such as an iPhone recording with HDR turned off. |
+
+Change the default with `lut_input` in your [configuration file](#configuration). ffswak reads each clip's color tags
+and warns when a clip is a different kind of video than the LUT expects, since its colors will likely come out wrong.
+Check the LUT's documentation to find which kind it expects.
+
+ffswak applies the LUT to the clip's own colors without converting between HDR and SDR, the way LumaFusion does, so
+graded HDR video stays HDR, with its HDR color tags. iPhone HDR video also carries Dolby Vision metadata, which
+describes the colors before grading, so ffswak leaves it out of graded video (with FFmpeg 7.1 or newer, which can copy
+it). The output is plain HLG, which plays as HDR on Apple devices and most others.
+
+Every video container ffswak writes (`.mp4`, `.mov`, `.m4v`, `.mkv`) can carry HDR, with or without a LUT. ffswak warns
+when HDR still won't come through: when joining HDR and SDR clips, since the output can be tagged as only one kind, and
+when the video encoder can't write 10-bit video, which HDR needs to avoid banding.
+
 # All Options
 
 This help message shows all of the options
@@ -228,6 +260,9 @@ Per-File Options:
   -T, --transition-duration TRANSITION_DURATION
                         Transition duration when concatenating ranges, in TIME FORMAT.
   -I, --interlace-test  Enable testing the video for interlacing.
+  -L, --lut LUT         Apply a 3D LUT, such as a .cube file, to grade the colors.
+  --lut-input {hlg,pq,sdr}
+                        The kind of video the LUT is made for: hlg (iPhone HDR), pq (HDR10) or sdr. ffswak warns when a clip is a different kind. Default: hlg
 
 Generally speaking, bitrate, frame rate, etc. will be chosen to avoid degrading the quality.
 Width and height will be automatically adjusted (with a warning) when it's obvious that they are
