@@ -128,7 +128,7 @@ def test_audio_copy_requires_a_codec_supported_by_the_output_container(app):
     video.append(SimpleNamespace(video_bitrate=None, audio_bitrate=64000, audio_codec='vorbis', audio_filters=[]))
     assert not video.can_copy_audio
 
-    video._requested_output_file = 'output.mka'
+    video._requested_output_file = 'output.mkv'
     video[0].video_bitrate = 500000
     assert video.can_copy_audio
 

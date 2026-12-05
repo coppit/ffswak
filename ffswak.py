@@ -44,29 +44,6 @@ CRF = 20
 AUDIO_CODEC = 'aac'
 AUDIO_BITRATE = '192k'
 
-#-----------------------------------------------------------------------------------------------------------------------
-
-# Containers that ffswak can write. Audio-only containers drop any video in the inputs, and map to the encoder used
-# when the audio can't be stream-copied. Opus gives the best quality for its size, AAC is the most widely supported
-# efficient codec, and MP3 plays nearly everywhere.
-VIDEO_OUTPUT_EXTENSIONS = {'.m4v', '.mkv', '.mov', '.mp4'}
-AUDIO_ONLY_OUTPUT_ENCODERS = {
-    '.flac': 'flac',
-    '.m4a': AUDIO_CODEC,
-    '.mp3': 'libmp3lame',
-    '.opus': 'libopus',
-    '.wav': 'pcm_s16le',
-}
-# Bitrates for lossy audio encoders. Opus at 128k is transparent for stereo music. Lossless encoders take no bitrate.
-AUDIO_BITRATES_BY_ENCODER = {
-    AUDIO_CODEC: AUDIO_BITRATE,
-    'libmp3lame': '192k',
-    'libopus': '128k',
-}
-LOSSLESS_AUDIO_OUTPUT_EXTENSIONS = {'.flac', '.wav'}
-# The hvc1 tag lets macOS show thumbnails and play HEVC. Only the MP4 family of containers uses it.
-HVC1_TAG_EXTENSIONS = {'.m4v', '.mov', '.mp4'}
-
 # Global descriptive tags that can safely describe an edited output. A tag is copied only when every non-blank source
 # value agrees; missing values are treated as "don't care." Location is intentionally included for personal-media use.
 PRESERVED_METADATA_KEYS = [
@@ -74,31 +51,45 @@ PRESERVED_METADATA_KEYS = [
     'make', 'model', 'location', 'location-eng', 'com.apple.quicktime.location.ISO6709',
 ]
 
-# Stream copying is only safe when the destination container supports the input codec. Keep this deliberately
-# conservative: re-encoding a compatible-but-unlisted codec is preferable to producing an FFmpeg muxer failure.
-AUDIO_COPY_CODECS_BY_EXTENSION = {
-    '.m4a': {'aac', 'alac'},
-    '.m4v': {'aac', 'alac'},
-    '.mov': {'aac', 'alac'},
-    '.mp4': {'aac', 'alac'},
-    '.webm': {'opus', 'vorbis'},
-    '.flac': {'flac'},
-    '.mp3': {'mp3'},
-    '.opus': {'opus'},
-    '.wav': {'pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le'},
-}
-FLEXIBLE_AUDIO_COPY_EXTENSIONS = {'.mka', '.mkv'}
-
-# The same applies to the video stream when falling back to copying it. For example, MP4 can't hold WMV2 video.
-VIDEO_COPY_CODECS_BY_EXTENSION = {
-    '.m4v': {'h264', 'hevc', 'mpeg4'},
-    '.mov': {'h264', 'hevc', 'mpeg4', 'av1', 'prores'},
-    '.mp4': {'h264', 'hevc', 'mpeg4', 'av1', 'vp9'},
-    '.webm': {'vp8', 'vp9', 'av1'},
-}
-FLEXIBLE_VIDEO_COPY_EXTENSIONS = {'.mkv'}
-
 FFMPEG = 'ffmpeg'
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The containers ffswak can write, by output filename extension. Omitted properties take the defaults in
+# OutputContainer below:
+#
+# - audio_only: Drop any video in the inputs.
+# - audio_encoder, audio_bitrate: Used when the audio can't be stream-copied. Lossless encoders take no bitrate.
+# - lossless: Copy compatible audio regardless of its bitrate, since re-encoding it can't make it smaller.
+# - audio_copy_codecs, video_copy_codecs: Input codecs that can be stream-copied into the container. None means any.
+#   Keep these deliberately conservative: re-encoding a compatible-but-unlisted codec is preferable to producing an
+#   FFmpeg muxer failure. For example, MP4 can't hold WMV2 video.
+# - hvc1_tag: Tag HEVC video as hvc1, which macOS needs to show thumbnails and play it.
+# - ffmpeg_format: Override FFmpeg's choice of muxer from the extension.
+#
+# Opus gives the best audio quality for its size (128k is transparent for stereo music), AAC is the most widely
+# supported efficient codec, and MP3 plays nearly everywhere.
+OUTPUT_CONTAINERS = {
+    # Video containers. These use VIDEO_CODEC, AUDIO_CODEC and AUDIO_BITRATE.
+    '.mp4': dict(audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'vp9'},
+        hvc1_tag=True),
+    '.mov': dict(audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'prores'},
+        hvc1_tag=True),
+    # .m4v can contain HEVC in an MP4 container, but FFmpeg's extension guessing selects the legacy iPod muxer, which
+    # rejects HEVC.
+    '.m4v': dict(audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4'}, hvc1_tag=True,
+        ffmpeg_format='mp4'),
+    '.mkv': dict(audio_copy_codecs=None, video_copy_codecs=None),
+
+    # Audio-only containers
+    '.m4a': dict(audio_only=True, audio_copy_codecs={'aac', 'alac'}),
+    '.mp3': dict(audio_only=True, audio_encoder='libmp3lame', audio_bitrate='192k', audio_copy_codecs={'mp3'}),
+    '.opus': dict(audio_only=True, audio_encoder='libopus', audio_bitrate='128k', audio_copy_codecs={'opus'}),
+    '.flac': dict(audio_only=True, audio_encoder='flac', audio_bitrate=None, lossless=True,
+        audio_copy_codecs={'flac'}),
+    '.wav': dict(audio_only=True, audio_encoder='pcm_s16le', audio_bitrate=None, lossless=True,
+        audio_copy_codecs={'pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le'}),
+}
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -116,12 +107,34 @@ from rich.markup import escape
 from rich.progress import Progress, ProgressColumn, BarColumn, TextColumn, TimeRemainingColumn
 from rich.text import Text
 from rich.traceback import install as install_pretty_exceptions
+from dataclasses import dataclass
 
 #-----------------------------------------------------------------------------------------------------------------------
 
 # A recognized audio stream can omit its bit rate, particularly in Matroska. Zero is a sentinel for that case: it is
 # enough to retain or stream-copy the audio, while a filtered stream is re-encoded at the configured AAC bitrate.
 UNKNOWN_AUDIO_BITRATE = 0
+
+@dataclass(frozen=True)
+class OutputContainer:
+    extension: str
+    audio_only: bool = False
+    audio_encoder: str = AUDIO_CODEC
+    audio_bitrate: str | None = AUDIO_BITRATE
+    lossless: bool = False
+    audio_copy_codecs: set | frozenset | None = frozenset()
+    video_copy_codecs: set | frozenset | None = frozenset()
+    hvc1_tag: bool = False
+    ffmpeg_format: str | None = None
+
+    def can_copy_audio_codec(self, codec):
+        return self.audio_copy_codecs is None or codec in self.audio_copy_codecs
+
+    def can_copy_video_codec(self, codec):
+        return self.video_copy_codecs is None or codec in self.video_copy_codecs
+
+OUTPUT_CONTAINERS = {extension: OutputContainer(extension, **properties)
+    for extension, properties in OUTPUT_CONTAINERS.items()}
 
 DEFAULT_OUTPUT_DIR = os.path.expanduser(DEFAULT_OUTPUT_DIR)
 
@@ -630,11 +643,7 @@ class Video(list):
 
     @property
     def output_container_supports_video_codec(self):
-        video_codec = getattr(self[0], 'video_codec', None)
-        output_extension = self.output_extension
-
-        return output_extension in FLEXIBLE_VIDEO_COPY_EXTENSIONS or \
-            video_codec in VIDEO_COPY_CODECS_BY_EXTENSION.get(output_extension, set())
+        return self.output_container.can_copy_video_codec(getattr(self[0], 'video_codec', None))
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -647,17 +656,13 @@ class Video(list):
             if clip.audio_filters:
                 return False
 
-        output_extension = self.output_extension
+        container = self.output_container
 
         # Lossless outputs never shrink by re-encoding, so copying a compatible stream is always better.
-        if self.max_audio_bitrate > 192 * 1024 and output_extension not in LOSSLESS_AUDIO_OUTPUT_EXTENSIONS:
+        if self.max_audio_bitrate > 192 * 1024 and not container.lossless:
             return False
 
-        clip = self[0]
-        audio_codec = getattr(clip, 'audio_codec', None)
-
-        return output_extension in FLEXIBLE_AUDIO_COPY_EXTENSIONS or \
-            audio_codec in AUDIO_COPY_CODECS_BY_EXTENSION.get(output_extension, set())
+        return container.can_copy_audio_codec(getattr(self[0], 'audio_codec', None))
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -673,7 +678,8 @@ class Video(list):
     # True when the user asked for an audio-only container, in which case any input video is ignored.
     @property
     def audio_only_output(self):
-        return self.requested_extension in AUDIO_ONLY_OUTPUT_ENCODERS
+        requested_container = OUTPUT_CONTAINERS.get(self.requested_extension)
+        return requested_container is not None and requested_container.audio_only
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -694,8 +700,8 @@ class Video(list):
     #-------------------------------------------------------------------------------------------------------------------
 
     @property
-    def audio_encoder(self):
-        return AUDIO_ONLY_OUTPUT_ENCODERS.get(self.output_extension, AUDIO_CODEC)
+    def output_container(self):
+        return OUTPUT_CONTAINERS[self.output_extension]
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -1888,15 +1894,20 @@ def make_clips(clip_args, video):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def validate_output_extension(parser, output_file):
+    supported = ', '.join(OUTPUT_CONTAINERS)
+
     if output_file is None:
+        extension = f'.{OUTPUT_FILENAME_EXTENSION.lower()}'
+        if extension not in OUTPUT_CONTAINERS:
+            parser.error(f'OUTPUT_FILENAME_EXTENSION {OUTPUT_FILENAME_EXTENSION!r} is not supported. Supported '
+                f'extensions: {supported}')
         return
 
     extension = os.path.splitext(output_file)[1].lower()
 
-    if extension in VIDEO_OUTPUT_EXTENSIONS or extension in AUDIO_ONLY_OUTPUT_ENCODERS:
+    if extension in OUTPUT_CONTAINERS:
         return
 
-    supported = ', '.join(sorted(VIDEO_OUTPUT_EXTENSIONS | set(AUDIO_ONLY_OUTPUT_ENCODERS)))
     description = f'extension {extension}' if extension else 'no extension'
     parser.error(f'Output file {output_file} has {description}. Supported extensions: {supported}')
 
@@ -2691,7 +2702,7 @@ def build_encode_command_with_parameters(video, f_previous_video, f_previous_aud
             named_params['bufsize'] = 2*video.max_video_bitrate
 
             # Needed for thumbnails to work on Mac
-            if video.output_extension in HVC1_TAG_EXTENSIONS:
+            if video.output_container.hvc1_tag:
                 named_params['tag:v'] = 'hvc1'
 
             # Helps prevent failures with some malformed input videos
@@ -2701,16 +2712,14 @@ def build_encode_command_with_parameters(video, f_previous_video, f_previous_aud
         if video.can_copy_audio:
             named_params['acodec'] = 'copy'
         else:
-            encoder = video.audio_encoder
-            require_encoder(encoder, video.output_extension)
-            named_params['acodec'] = encoder
-            if encoder in AUDIO_BITRATES_BY_ENCODER:
-                named_params['audio_bitrate'] = AUDIO_BITRATES_BY_ENCODER[encoder]
+            container = video.output_container
+            require_encoder(container.audio_encoder, container.extension)
+            named_params['acodec'] = container.audio_encoder
+            if container.audio_bitrate is not None:
+                named_params['audio_bitrate'] = container.audio_bitrate
 
-    # .m4v can contain HEVC in an MP4 container, but FFmpeg's extension guessing
-    # selects the legacy iPod muxer, which rejects HEVC. Override only that case.
-    if os.path.splitext(video.output_file)[1].lower() == '.m4v':
-        named_params['format'] = 'mp4'
+    if video.output_container.ffmpeg_format is not None:
+        named_params['format'] = video.output_container.ffmpeg_format
 
     return ffmpeg.output(*input_streams, video.output_file, **named_params)
 
