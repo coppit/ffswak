@@ -314,14 +314,13 @@ class Filter( namedtuple('Filter', ['name', 'args', 'options']) ):
 
 # Save originals (Rich replaces them when install_pretty_exceptions() is called)
 ORIGINAL_SYS_HOOK = sys.excepthook
-ORIGINAL_THREADING_HOOK = getattr(threading, "excepthook", None)
+ORIGINAL_THREADING_HOOK = threading.excepthook
 
 _debug = False
 
 def disable_pretty_exceptions():
     sys.excepthook = ORIGINAL_SYS_HOOK
-    if hasattr(threading, "excepthook") and threading.excepthook is not None:
-        threading.excepthook = ORIGINAL_THREADING_HOOK
+    threading.excepthook = ORIGINAL_THREADING_HOOK
 
 def enable_pretty_exceptions():
     install_pretty_exceptions(show_locals=_debug)
@@ -371,9 +370,6 @@ def dprint(*args, **kwargs):
     if not _debug:
         return
 
-    if not hasattr(dprint, 'pending'):
-        dprint.pending = ''
-
     sep = kwargs.pop("sep", " ")
     end = kwargs.pop("end", "\n")
 
@@ -419,6 +415,8 @@ def dprint(*args, **kwargs):
             # incomplete line stays in buffer
             dprint.pending = line
 
+dprint.pending = ''
+
 #-----------------------------------------------------------------------------------------------------------------------
 
 # The output, as the sequence of clips that make it up. The output can be a video or audio-only.
@@ -440,6 +438,12 @@ class Timeline(list):
 
         self.clips_adjusted = False
         self.output_dims = None
+
+        # Caches and one-time warnings for the properties below
+        self._output_metadata = None
+        self._output_duration = None
+        self._warned_about_pixel_format = False
+        self._warned_about_unsupported_pixel_format = False
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -649,7 +653,7 @@ class Timeline(list):
 
     @property
     def output_container_supports_video_codec(self):
-        return self.output_container.can_copy_video_codec(getattr(self[0], 'video_codec', None))
+        return self.output_container.can_copy_video_codec(self[0].video_codec)
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -668,7 +672,7 @@ class Timeline(list):
         if self.max_audio_bitrate > 192 * 1024 and not container.lossless:
             return False
 
-        return container.can_copy_audio_codec(getattr(self[0], 'audio_codec', None))
+        return container.can_copy_audio_codec(self[0].audio_codec)
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -782,7 +786,7 @@ class Timeline(list):
                 # There is no lossless common pixel format for different color families. Convert to YUV because it is
                 # widely supported by video encoders. This can lose information: RGB/GBR-to-YUV conversion is quantized, and
                 # full-range YUV (yuvj) must be converted to limited-range YUV when combined with ordinary YUV.
-                if not hasattr(self, '_warned_about_pixel_format'):
+                if not self._warned_about_pixel_format:
                     cprint(f'[yellow1]WARNING[/]: Found mixed pixel families {families}. Converting to yuv.')
                     self._warned_about_pixel_format = True
 
@@ -842,7 +846,7 @@ class Timeline(list):
             abs(computed_format['subsampling'] - candidate[1]['subsampling']),
             abs(computed_format['depth'] - candidate[1]['depth'])))
 
-        if not hasattr(self, '_warned_about_unsupported_pixel_format'):
+        if not self._warned_about_unsupported_pixel_format:
             losses = []
 
             if computed_format['family'] == 'yuva':
@@ -918,7 +922,7 @@ class Timeline(list):
     def output_metadata(self):
         # Command construction can inspect metadata more than once (for debug output and execution). Cache the result
         # so that a conflict warning is emitted once per output, not once per compiled command.
-        if hasattr(self, '_output_metadata'):
+        if self._output_metadata is not None:
             return self._output_metadata
 
         metadata = {}
@@ -954,7 +958,7 @@ class Timeline(list):
     def output_duration(self):
         assert(self.clips_adjusted)
 
-        if hasattr(self, '_output_duration'):
+        if self._output_duration is not None:
             return self._output_duration
 
         dprint('Computing output duration')
@@ -1038,8 +1042,17 @@ class Timeline(list):
 #-----------------------------------------------------------------------------------------------------------------------
 
 class Clip:
-    def __init__(self, **kwargs):
+    def __init__(self, ignore_video=False, **kwargs):
         self.__dict__.update(kwargs)
+        self.ignore_video = ignore_video
+
+        # Set later, while building and running the ffmpeg commands
+        self.filtered_dims = None
+        self.output_dims = None
+        self.encode_video_input = None
+        self.encode_audio_input = None
+        self.source_packet_size = None
+        self._transforms_file = None
 
         self._set_attributes()
 
@@ -1085,8 +1098,8 @@ class Clip:
         self.input_dims, self.input_duration, self.source_metadata = None, None, None
         self.video_bitrate, self.audio_bitrate, self.avg_frame_rate = None, None, None
         self.audio_stream_index, self.audio_codec = None, None
-        self.video_codec = None
-        self.color_space = None
+        self.video_codec, self.pixel_format, self.color_space = None, None, None
+        self.interlace_type, self.presentation_rotation = None, None
 
         try:
             probe_result = ffprobe(self.input_file)
@@ -1112,7 +1125,7 @@ class Clip:
         for stream in streams:
             if stream.get('codec_type') == 'video':
                 # Audio-only outputs don't use the video, so don't spend time probing or analyzing it.
-                if getattr(self, 'ignore_video', False):
+                if self.ignore_video:
                     continue
 
                 # Let's ignore the album art stream from audio files
@@ -1147,7 +1160,6 @@ class Clip:
                     self._probe_metadata_error(self.input_file, f'frame rate {fps_str!r}')
 
                 # Check for rotation in side data (e.g., from mobile phones)
-                self.presentation_rotation = None
                 side_data_list = stream.get('side_data_list', [])
                 for data in side_data_list:
                     if data['side_data_type'] == 'Display Matrix' and 'rotation' in data:
@@ -1194,10 +1206,8 @@ class Clip:
 
     @property
     def transforms_file(self):
-        if hasattr(self, '_transforms_file'):
-            return self._transforms_file
-
-        self._transforms_file = _temporary_files.create(self.input_file, extension='.trf')
+        if self._transforms_file is None:
+            self._transforms_file = _temporary_files.create(self.input_file, extension='.trf')
 
         return self._transforms_file
 
@@ -1235,15 +1245,6 @@ class Clip:
         if self.tripod is not None:
             self.stabilize = True
 
-        if not self.stabilize:
-            return
-
-        if getattr(self, 'ignore_video', False):
-            raise argparse.ArgumentTypeError('Cannot stabilize when the output file is audio-only.')
-
-        if self.video_bitrate is None:
-            raise argparse.ArgumentTypeError(f'Cannot stabilize a movie with no video stream.')
-
         # Detection phase options
         self.mincontrast = VIDSTAB_MINCONTRAST
         self.shakiness = VIDSTAB_SHAKINESS
@@ -1252,6 +1253,15 @@ class Clip:
         self.smoothing = VIDSTAB_SMOOTHING
         self.zoom = VIDSTAB_ZOOM
         self.optzoom = VIDSTAB_ZOOM_OPTION
+
+        if not self.stabilize:
+            return
+
+        if self.ignore_video:
+            raise argparse.ArgumentTypeError('Cannot stabilize when the output file is audio-only.')
+
+        if self.video_bitrate is None:
+            raise argparse.ArgumentTypeError(f'Cannot stabilize a movie with no video stream.')
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -2046,7 +2056,7 @@ def encoded_file_not_much_smaller(timeline):
     if len(timeline) == 1 and (timeline[0].start, timeline[0].end) == (0, timeline[0].input_duration):
         input_size = os.path.getsize(timeline[0].input_file)
         comparison = 'original size'
-    elif all(getattr(clip, 'source_packet_size', None) is not None for clip in timeline) and \
+    elif all(clip.source_packet_size is not None for clip in timeline) and \
             sum(clip.source_packet_size for clip in timeline) > 0:
         input_size = sum(clip.source_packet_size for clip in timeline)
         comparison = 'source media size, excluding container overhead,'
@@ -2353,7 +2363,7 @@ def compute_color(clip, timeline):
     # color matrices. Normalize explicitly when joining differently tagged SDR
     # YUV clips, using the first clip's matrix. Leave unknown and HDR matrices alone.
     visual_clips = [item for item in timeline if item.video_bitrate is not None]
-    matrices = [getattr(item, 'color_space', None) for item in visual_clips]
+    matrices = [item.color_space for item in visual_clips]
     sdr_matrices = {'bt709', 'bt470bg', 'smpte170m', 'smpte240m', 'fcc'}
     if (len(set(matrices)) > 1 and all(matrix in sdr_matrices for matrix in matrices)
             and all(parse_pixel_format(item.pixel_format)['family'] in ('yuv', 'yuvj', 'yuva')
@@ -2886,9 +2896,9 @@ class SourcePacketTally:
                 clip.source_packet_size = None
                 streams = []
                 if clip.input_dims is not None and not (clip.video_filters and clip.video_filters[0].name == 'color'):
-                    streams.append(('v:0', getattr(clip, 'encode_video_input', None)))
+                    streams.append(('v:0', clip.encode_video_input))
                 if clip.audio_stream_index is not None and not (clip.audio_filters and clip.audio_filters[0].name == 'anullsrc'):
-                    streams.append((f'a:{clip.audio_stream_index}', getattr(clip, 'encode_audio_input', None)))
+                    streams.append((f'a:{clip.audio_stream_index}', clip.encode_audio_input))
                 if not streams:
                     continue
                 self.expected_streams[index] = len(streams)
@@ -3378,9 +3388,6 @@ def prepare(timeline):
     dprint('Extracted dimensions from ffmpeg, after applying filters')
 
     for clip in timeline:
-        if not hasattr(clip, 'filtered_dims'):
-            clip.filtered_dims = None
-
         dprint(f'- Clip {clip.index} has filtered dimensions of {clip.filtered_dims} '
             f'aspect ratio {clip.filtered_dims.aspect_ratio if clip.filtered_dims else None}')
 

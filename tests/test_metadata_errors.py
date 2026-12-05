@@ -46,7 +46,7 @@ def test_encoder_pixel_formats_are_cached_per_encoder(app, monkeypatch):
 def test_debug_output_applies_one_style_to_paths_with_spaces(app, monkeypatch):
     messages = []
     monkeypatch.setattr(app, '_debug', True)
-    monkeypatch.delattr(app.dprint, 'pending', raising=False)
+    monkeypatch.setattr(app.dprint, 'pending', '')
     monkeypatch.setattr(app, 'cprint', lambda text, **kwargs: messages.append((text, kwargs)))
 
     path = '/tmp/a file with spaces 2026.mp4'
@@ -323,8 +323,8 @@ def test_stabilization_check_errors_if_filter_query_fails(app, monkeypatch):
 
 
 def test_tripod_implies_stabilization_and_uses_each_filter_option_type(app):
-    clip = SimpleNamespace(stabilize=False, tripod=1, video_bitrate=100000, mincontrast=.1, shakiness=8,
-                           avg_frame_rate=app.Fraction(24, 1), transforms_file='transforms.trf', smoothing=20)
+    clip = SimpleNamespace(stabilize=False, tripod=1, ignore_video=False, video_bitrate=100000, mincontrast=.1,
+                           shakiness=8, avg_frame_rate=app.Fraction(24, 1), transforms_file='transforms.trf', smoothing=20)
     app.Clip._set_stabilization_parameters(clip)
     assert clip.stabilize
     assert app.compute_stabilize(clip, 'prep', False) == [
