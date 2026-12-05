@@ -140,6 +140,9 @@ Save just the audio of part of a video as an MP3 file. The `-o` extension choose
 | `.flac` | Audio only, lossless FLAC. |
 | `.wav` | Audio only, uncompressed 16-bit PCM. |
 
+To choose the format but keep the generated filename and output directory, give just the extension: `ffswak -o mp3
+concert.mov` writes `concert.mp3`.
+
 With an audio-only extension, any video in the inputs is ignored, so video options such as cropping have no effect, and
 stabilization is an error. Audio inputs work too: `ffswak -o clip.opus -p 1.5 podcast.m4a 10:00-20:00` speeds up ten
 minutes of a podcast and saves it as Opus. As with video, compatible audio that needs no changes is copied rather than
@@ -180,8 +183,8 @@ Global-Only Options:
                         ratio; 1280x720 means exactly that size
   -o, --output-file OUTPUT_FILE
                         Output file. The extension chooses the container: .mp4, .mov, .m4v or .mkv for video, or .m4a, .mp3, .opus, .flac or .wav for audio only (any
-                        video is dropped). Relative paths use -O if specified, otherwise the current directory. Absolute paths override -O. Existing filenames get a
-                        random suffix.
+                        video is dropped). An extension alone, such as "-o mp3", chooses the container but keeps the generated filename. Relative paths use -O if
+                        specified, otherwise the current directory. Absolute paths override -O. Existing filenames get a random suffix.
   -O, --output-dir OUTPUT_DIR
                         Output directory, also used as the base for relative -o paths. Without -o, defaults to the configured output directory.
   -d, --debug           Enable debugging messages

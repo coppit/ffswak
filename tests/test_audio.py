@@ -188,7 +188,7 @@ def test_lossless_audio_is_copied_into_a_matching_container(media):
 @pytest.mark.parametrize('args,message', [
     (['-o', 'output.webm'], b'Supported extensions'),
     (['-o', 'output'], b'has no extension'),
-    (['-o', 'output.mp3', '-v', '0'], b'no input has an audio track'),
+    (['-o', 'output.mp3', '-v', '0'], b'no input has an audio'),
     (['-o', 'output.mp3', '-s'], b'audio-only'),
 ])
 def test_unusable_output_choices_fail_before_encoding(media, args, message):
@@ -198,3 +198,13 @@ def test_unusable_output_choices_fail_before_encoding(media, args, message):
     assert result.returncode != 0
     assert message in result.stdout + result.stderr
     assert not list(media.directory.glob('output*'))
+
+
+@pytest.mark.parametrize('choice', ['mp3', '.MP3'])
+def test_extension_alone_chooses_the_container_and_keeps_the_generated_name(media, choice):
+    source = media.mux_audio(media.encode('source.mov', quadrants()), (660,))
+    outputs = media.directory / 'outputs'
+    run([sys.executable, ROOT / 'ffswak.py', '-O', outputs, '-o', choice, source], cwd=media.directory)
+    output = outputs / f'{source.stem}.mp3'
+    assert [stream['codec_name'] for stream in media.streams(output)] == ['mp3']
+    assert_tone(media.audio(output), .2, 1.8, 660)

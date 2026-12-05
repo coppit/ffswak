@@ -423,6 +423,11 @@ def dprint(*args, **kwargs):
 
 class Video(list):
     def __init__(self, output_dir, requested_output_file, dimensions_limit, frame_rate_limit):
+        # "-o mp3" chooses only the container, and the filename is still generated.
+        self._requested_container_extension = container_extension_only(requested_output_file)
+        if self._requested_container_extension is not None:
+            requested_output_file = None
+
         # An explicit filename is relative to cwd unless -O supplies a base.  The configured default directory applies
         # only to generated filenames.
         self.output_dir = output_dir if output_dir is not None else \
@@ -668,6 +673,9 @@ class Video(list):
 
     @property
     def requested_extension(self):
+        if self._requested_container_extension is not None:
+            return self._requested_container_extension
+
         if self._requested_output_file is None:
             return None
 
@@ -1508,8 +1516,9 @@ def global_options_parser():
           '16:9 means the largest possible video with that aspect ratio; 1280x720 means exactly that size')
     global_group.add_argument('-o', '--output-file',
         help='Output file. The extension chooses the container: .mp4, .mov, .m4v or .mkv for video, or .m4a, .mp3, '
-        '.opus, .flac or .wav for audio only (any video is dropped). Relative paths use -O if specified, otherwise '
-        'the current directory. Absolute paths override -O. Existing filenames get a random suffix.')
+        '.opus, .flac or .wav for audio only (any video is dropped). An extension alone, such as "-o mp3", chooses '
+        'the container but keeps the generated filename. Relative paths use -O if specified, otherwise the current '
+        'directory. Absolute paths override -O. Existing filenames get a random suffix.')
     global_group.add_argument('-O', '--output-dir', default=None,
         help=f'Output directory, also used as the base for relative -o paths. '
         f'Without -o, defaults to {DEFAULT_OUTPUT_DIR}.')
@@ -1893,8 +1902,22 @@ def make_clips(clip_args, video):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+# Returns the extension when the -o value is only a supported container, such as "mp3" or ".MP3", without a filename.
+def container_extension_only(output_file):
+    if output_file is None:
+        return None
+
+    extension = '.' + output_file.lower().removeprefix('.')
+
+    return extension if extension in OUTPUT_CONTAINERS else None
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 def validate_output_extension(parser, output_file):
     supported = ', '.join(OUTPUT_CONTAINERS)
+
+    if container_extension_only(output_file) is not None:
+        return
 
     if output_file is None:
         extension = f'.{OUTPUT_FILENAME_EXTENSION.lower()}'
@@ -1963,8 +1986,8 @@ def parse_arguments():
         make_clips(clip_args, video)
 
     if video.audio_only_output and video.max_audio_bitrate is None:
-        global_parser.error(f'Cannot write audio-only output {global_args.output_file}: no input has an audio track '
-            'to use.')
+        global_parser.error(f'Cannot write an audio-only {video.requested_extension} file: no input has an audio '
+            'track to use.')
 
     video.adjust_clip_durations_for_transitions()
 
