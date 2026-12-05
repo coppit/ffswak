@@ -107,8 +107,9 @@ if sys.version_info < (MIN_PYTHON_MAJOR, MIN_PYTHON_MINOR):
 # still reach users who have a configuration file. Each field's doc is copied into the generated template.
 @dataclass
 class Config:
-    output_dir: str = field(default='~/Pictures/Import', metadata=dict(
-        doc='Output directory for generated filenames, used when -O is not given.'))
+    output_dir: str = field(default='.', metadata=dict(
+        doc='Output directory for generated filenames, used when -O is not given. "." is the current directory, and '
+            'other relative paths are relative to it.'))
     output_extension: str = field(default='mp4', metadata=dict(
         doc='Output container for generated filenames, such as mp4, mov or mkv. Use -o to choose another container, '
             'including an audio-only one.'))
@@ -162,9 +163,10 @@ class Config:
     ffmpeg: str = field(default='ffmpeg', metadata=dict(
         doc='The ffmpeg program to run, such as the full path to a particular build.'))
 
+    # Relative to the current directory at the time it's used
     @property
     def expanded_output_dir(self):
-        return os.path.expanduser(self.output_dir)
+        return os.path.abspath(os.path.expanduser(self.output_dir))
 
     # The output extension with a leading dot, such as ".mp4"
     @property
@@ -1690,6 +1692,11 @@ def package_version():
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+def output_dir_description():
+    return 'the current directory' if os.path.normpath(CONFIG.output_dir) == '.' else CONFIG.output_dir
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 def global_options_parser():
     usage = '%(prog)s [global options] -- [per-file options] input_file [time_ranges ...] ' \
         '[ [per-file options] input_file [time_ranges... ] ... ]'
@@ -1724,7 +1731,7 @@ def global_options_parser():
         'directory. Absolute paths override -O. Existing filenames get a random suffix.')
     global_group.add_argument('-O', '--output-dir', default=None,
         help=f'Output directory, also used as the base for relative -o paths. '
-        f'Without -o, defaults to {CONFIG.output_dir}.')
+        f'Without -o, defaults to {output_dir_description()}.')
     global_group.add_argument('-d', '--debug', default=False, action='store_true', help='Enable debugging messages')
 
     global_group.add_argument('--help', action='help', help='Show this help message and exit.')

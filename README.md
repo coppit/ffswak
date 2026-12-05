@@ -100,7 +100,7 @@ ffswak input.mov
 
 Scale down the video to fit in 1920x1080 (or 1080x1920 if it's a portrait video). Re-encode with the HEVC codec,
 using the same video bitrate. Re-encode the audio using the AAC codec, if the bitrate is higher than 192k. Save the
-output to `~/Pictures/Import`, generating a new filename if the file already exists. Keep the pixel format, bit depth,
+output to the current directory, generating a new filename if the file already exists. Keep the pixel format, bit depth,
 frame rate, etc. the same.
 
 If the resulting file is less than 10% smaller, issue a warning. If it's less than 2% smaller (or even larger!) copy the

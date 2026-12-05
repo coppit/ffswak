@@ -44,6 +44,11 @@ def test_file_overrides_only_the_settings_it_sets(app, tmp_path):
     assert config.video_codec == app.Config().video_codec
 
 
+def test_default_output_directory_is_the_current_directory(app, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert app.Config().expanded_output_dir == str(tmp_path)
+
+
 def test_whole_numbers_are_accepted_for_decimal_settings(app, tmp_path):
     assert app.load_config(write(tmp_path / 'config.toml', 'vidstab_mincontrast = 1\n')).vidstab_mincontrast == 1
 
@@ -146,6 +151,7 @@ def test_first_run_creates_the_template_and_help_shows_configured_defaults(tmp_p
     assert path.exists()
     assert (tmp_path / 'ffswak' / 'config.default.toml').exists()
     assert 'Created the configuration file' in result.stdout
+    assert 'defaults to the current directory' in result.stdout
 
     path.write_text('output_dir = "/srv/videos"\n')
     result = run_ffswak(tmp_path, '--help')
