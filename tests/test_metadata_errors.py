@@ -70,7 +70,7 @@ def test_encoder_without_pixel_formats_reports_error(app, monkeypatch):
 
 
 def test_pixel_format_selection_uses_configured_encoder(app, monkeypatch):
-    monkeypatch.setattr(app, 'VIDEO_CODEC', 'prores_ks')
+    monkeypatch.setattr(app.CONFIG, 'video_codec', 'prores_ks')
     monkeypatch.setattr(app, 'encoder_pixel_formats', lambda command, encoder:
         ('yuv422p10le', 'yuva444p10le') if encoder == 'prores_ks' else ('yuv420p',))
     timeline = app.Timeline('/tmp', None, app.Dimensions(320, 240), 24)

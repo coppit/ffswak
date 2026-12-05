@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import atexit
 import sys
+import tempfile
 
 import numpy as np
 import pytest
@@ -14,6 +16,14 @@ pytest_plugins = ['file_progress']
 
 ROOT = Path(__file__).resolve().parents[1]
 FPS = 24
+
+# Run ffswak with its built-in defaults, unaffected by the developer's own configuration file. The empty file also keeps
+# ffswak from writing a template and announcing it in a test's output.
+_config_home = Path(tempfile.mkdtemp(prefix='ffswak-config-'))
+atexit.register(shutil.rmtree, _config_home, ignore_errors=True)
+(_config_home / 'ffswak').mkdir()
+(_config_home / 'ffswak' / 'config.toml').touch()
+os.environ['XDG_CONFIG_HOME'] = str(_config_home)
 
 
 def run(command, *, cwd, data=None):

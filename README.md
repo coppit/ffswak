@@ -71,6 +71,25 @@ Test it out:
 ffswak --help
 ```
 
+# Configuration
+
+The first time ffswak runs, it creates `~/.config/ffswak/config.toml` (or `$XDG_CONFIG_HOME/ffswak/config.toml`). The
+file lists every setting, such as the default output directory, the output container, the video and audio encoders and
+quality, and the stabilization parameters, with a description of each. Every setting starts commented out, so ffswak
+uses its built-in default. To change a setting, uncomment it and edit its value:
+
+```toml
+output_dir = "~/Movies"
+crf = 22
+```
+
+Settings left commented out follow any future changes to the built-in defaults. Your file isn't updated when the
+defaults change or settings are added, so ffswak keeps a read-only `config.default.toml` beside it that always shows the
+current defaults and every available setting. ffswak doesn't read that file, so edit `config.toml` instead. Each user
+has their own file, so several users can share one installation with different settings. Command-line options override
+the file. ffswak stops with an error naming the setting if the file has a misspelled setting or a value of the wrong
+type.
+
 # Usage Examples
 
 ## Example 1: Scale and re-encode one video
@@ -81,7 +100,7 @@ ffswak input.mov
 
 Scale down the video to fit in 1920x1080 (or 1080x1920 if it's a portrait video). Re-encode with the HEVC codec,
 using the same video bitrate. Re-encode the audio using the AAC codec, if the bitrate is higher than 192k. Save the
-output to `~/Pictures/Import`, generating a new filename if the file already exists. Keep the pixel format, bit depth,
+output to the current directory, generating a new filename if the file already exists. Keep the pixel format, bit depth,
 frame rate, etc. the same.
 
 If the resulting file is less than 10% smaller, issue a warning. If it's less than 2% smaller (or even larger!) copy the
@@ -213,6 +232,8 @@ Per-File Options:
 Generally speaking, bitrate, frame rate, etc. will be chosen to avoid degrading the quality.
 Width and height will be automatically adjusted (with a warning) when it's obvious that they are
 wrong. e.g. Width and height will be swapped when all the inputs are portrait instead of landscape.
+
+Default settings, such as the output directory and encoders, are in ~/.config/ffswak/config.toml.
 ```
 
 # Known Issues and Limitations
@@ -222,7 +243,7 @@ global descriptive tags only when all non-blank source values agree. (Missing va
 computes `creation_time` from the earliest selected source clip (each file's recording time plus the start offset of
 each clip). The whitelist includes GPS/location tags for personal-media use, so remove location metadata before sharing
 a video if you do not want to disclose where it was recorded. Alternatively, remove location tags from
-`PRESERVED_METADATA_KEYS` in the script. Run ffprobe on the input and output to compare metadata.
+`preserved_metadata_keys` in your [configuration file](#configuration). Run ffprobe on the input and output to compare metadata.
 
 I add features as I need them. Feel free to suggest enhancements or report problems in the
 [issue tracker](https://github.com/coppit/ffswak/issues).
