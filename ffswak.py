@@ -356,6 +356,21 @@ class Config:
         except OSError as e:
             eprint(f'[yellow1]WARNING[/]: Could not write {escape(path)}: {e.strerror}')
 
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # Create the user's configuration file on first run, refresh the reference copy, and load the user's settings.
+    # Exits with an error message if the user's file is invalid.
+    @classmethod
+    def init_and_load(cls):
+        cls.write_template(cls.path())
+        cls.write_reference(cls.reference_path())
+
+        try:
+            return cls.load(cls.path())
+        except ConfigError as e:
+            eprint(f'[red]Error[/]: {escape(str(e))}')
+            sys.exit(1)
+
 #-----------------------------------------------------------------------------------------------------------------------
 
 CONFIG = Config()
@@ -3837,13 +3852,7 @@ def check_stabilization_support(timeline):
 def main():
     # Load the configuration first: it supplies the defaults shown in --help and the ffmpeg command checked below.
     global CONFIG
-    Config.write_template(Config.path())
-    Config.write_reference(Config.reference_path())
-    try:
-        CONFIG = Config.load(Config.path())
-    except ConfigError as e:
-        eprint(f'[red]Error[/]: {escape(str(e))}')
-        sys.exit(1)
+    CONFIG = Config.init_and_load()
 
     # With no arguments at all, show the help rather than an error about missing inputs.
     if len(sys.argv) == 1:
