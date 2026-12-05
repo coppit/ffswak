@@ -100,7 +100,7 @@ from importlib.metadata import PackageNotFoundError, version
 from collections import namedtuple
 from enum import Enum
 from fractions import Fraction as FractionBase
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pprint import pformat
 from rich.console import Console
 from rich.markup import escape
@@ -365,6 +365,13 @@ def eprint(*args, **kwargs):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+# Print each distinct warning only once, however many times the code that detects it runs.
+@lru_cache(maxsize=None)
+def warn_once(message):
+    cprint(message)
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 # Debug printing
 def dprint(*args, **kwargs):
     if not _debug:
@@ -439,12 +446,6 @@ class Timeline(list):
 
         self.clips_adjusted = False
         self.output_dims = None
-
-        # Caches and one-time warnings for the properties below
-        self._output_metadata = None
-        self._output_duration = None
-        self._warned_about_pixel_format = False
-        self._warned_about_unsupported_pixel_format = False
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -787,9 +788,7 @@ class Timeline(list):
                 # There is no lossless common pixel format for different color families. Convert to YUV because it is
                 # widely supported by video encoders. This can lose information: RGB/GBR-to-YUV conversion is quantized, and
                 # full-range YUV (yuvj) must be converted to limited-range YUV when combined with ordinary YUV.
-                if not self._warned_about_pixel_format:
-                    cprint(f'[yellow1]WARNING[/]: Found mixed pixel families {families}. Converting to yuv.')
-                    self._warned_about_pixel_format = True
+                warn_once(f'[yellow1]WARNING[/]: Found mixed pixel families {families}. Converting to yuv.')
 
                 family = 'yuv'
 
@@ -847,30 +846,28 @@ class Timeline(list):
             abs(computed_format['subsampling'] - candidate[1]['subsampling']),
             abs(computed_format['depth'] - candidate[1]['depth'])))
 
-        if not self._warned_about_unsupported_pixel_format:
-            losses = []
+        losses = []
 
-            if computed_format['family'] == 'yuva':
-                if selected_format['family'] != 'yuva':
-                    losses += ['discard alpha']
-            elif selected_format['family'] != computed_format['family']:
-                losses += ['convert the color model']
-            if selected_format['subsampling'] < computed_format['subsampling']:
-                losses += ['reduce chroma detail']
-            if selected_format['depth'] < computed_format['depth']:
-                losses += ['reduce bit depth']
+        if computed_format['family'] == 'yuva':
+            if selected_format['family'] != 'yuva':
+                losses += ['discard alpha']
+        elif selected_format['family'] != computed_format['family']:
+            losses += ['convert the color model']
+        if selected_format['subsampling'] < computed_format['subsampling']:
+            losses += ['reduce chroma detail']
+        if selected_format['depth'] < computed_format['depth']:
+            losses += ['reduce bit depth']
 
-            if losses:
-                if len(losses) == 1:
-                    loss_description = losses[0]
-                elif len(losses) == 2:
-                    loss_description = ' and '.join(losses)
-                else:
-                    loss_description = ', '.join(losses[:-1]) + f', and {losses[-1]}'
+        if losses:
+            if len(losses) == 1:
+                loss_description = losses[0]
+            elif len(losses) == 2:
+                loss_description = ' and '.join(losses)
+            else:
+                loss_description = ', '.join(losses[:-1]) + f', and {losses[-1]}'
 
-                cprint(f'[yellow1]WARNING[/]: {VIDEO_CODEC} cannot encode {computed_format["output_format"]}. '
-                    f'Using {output_format}, which may {loss_description}.')
-                self._warned_about_unsupported_pixel_format = True
+            warn_once(f'[yellow1]WARNING[/]: {VIDEO_CODEC} cannot encode {computed_format["output_format"]}. '
+                f'Using {output_format}, which may {loss_description}.')
 
         return output_format
 
@@ -919,13 +916,10 @@ class Timeline(list):
 
     #-------------------------------------------------------------------------------------------------------------------
 
-    @property
+    # Command construction can inspect metadata more than once (for debug output and execution). Cache the result so
+    # that a conflict warning is emitted once per output, not once per compiled command.
+    @cached_property
     def output_metadata(self):
-        # Command construction can inspect metadata more than once (for debug output and execution). Cache the result
-        # so that a conflict warning is emitted once per output, not once per compiled command.
-        if self._output_metadata is not None:
-            return self._output_metadata
-
         metadata = {}
         conflicting_keys = []
 
@@ -950,17 +944,13 @@ class Timeline(list):
         if self.output_creation_time is not None:
             metadata['creation_time'] = self.output_creation_time
 
-        self._output_metadata = metadata
-        return self._output_metadata
+        return metadata
 
     #-------------------------------------------------------------------------------------------------------------------
 
-    @property
+    @cached_property
     def output_duration(self):
         assert(self.clips_adjusted)
-
-        if self._output_duration is not None:
-            return self._output_duration
 
         dprint('Computing output duration')
 
@@ -980,8 +970,6 @@ class Timeline(list):
             output_duration += adjusted_duration
 
         dprint(f'Final output duration = {output_duration:.2f} s')
-
-        self._output_duration = output_duration
 
         return output_duration
 
@@ -1053,7 +1041,6 @@ class Clip:
         self.encode_video_input = None
         self.encode_audio_input = None
         self.source_packet_size = None
-        self._transforms_file = None
 
         self._set_attributes()
 
@@ -1205,12 +1192,9 @@ class Clip:
 
     #-------------------------------------------------------------------------------------------------------------------
 
-    @property
+    @cached_property
     def transforms_file(self):
-        if self._transforms_file is None:
-            self._transforms_file = _temporary_files.create(self.input_file, extension='.trf')
-
-        return self._transforms_file
+        return _temporary_files.create(self.input_file, extension='.trf')
 
     #-------------------------------------------------------------------------------------------------------------------
 
