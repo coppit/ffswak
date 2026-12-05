@@ -1,100 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 
-DEFAULT_OUTPUT_DIR = '~/Pictures/Import'
-
-# Implies the container type for generated filenames. Examples: mov, mkv, mp4. Use -o to choose another container,
-# including an audio-only one.
-OUTPUT_FILENAME_EXTENSION = 'mp4'
-
-MAX_DIMENSIONS='1920x1080'
-
-# Warn if the output file is this percent smaller or less. (Always warn if it's larger.)
-WARNING_THRESHOLD = 10
-# Copy the file if we can (user didn't specify any tranformations), and the size difference is less than this percentage
-COPY_THRESHOLD = 2
-# Analyze enough frames for mpv's established idet policy to make a meaningful decision. Detection is cached once per
-# input file.
-INTERLACED_FRAME_SAMPLE = 360
-INTERLACED_MIN_DETERMINED_FRAMES = 200
-# For 10-bit depth
-#REENCODE_THRESHOLD = .15
-
-# Stabilization options. Details are here: https://github.com/georgmartius/vid.stab
-
-# Detection phase options
-VIDSTAB_MINCONTRAST = .1
-# 1-10 with 1 meaning little shakiness. Default 5
-VIDSTAB_SHAKINESS = 8
-
-# Transformation phase options
-# Setting this too high sometimes crops the video more than one would like
-VIDSTAB_SMOOTHING = 20
-# Percentage
-VIDSTAB_ZOOM = 20
-# 0=disabled, 1=strong movements lead to borders, 2=no borders
-VIDSTAB_ZOOM_OPTION = 2
-
-# CRF of 20 gave the highest VMAF score on a video directly from my iPhone. Any lower and the size blew
-# up without improving quality. ffmpeg -i original.mov -i encoded.mov -lavfi libvmaf -f null
-# The best I could do was 83. I'm not sure why.
-VIDEO_CODEC = 'libx265'
-CRF = 20
-
-AUDIO_CODEC = 'aac'
-AUDIO_BITRATE = '192k'
-
-# Global descriptive tags that can safely describe an edited output. A tag is copied only when every non-blank source
-# value agrees; missing values are treated as "don't care." Location is intentionally included for personal-media use.
-PRESERVED_METADATA_KEYS = [
-    'title', 'artist', 'author', 'album', 'album_artist', 'genre', 'composer', 'copyright', 'description', 'comment',
-    'make', 'model', 'location', 'location-eng', 'com.apple.quicktime.location.ISO6709',
-]
-
-FFMPEG = 'ffmpeg'
-
-#-----------------------------------------------------------------------------------------------------------------------
-
-# The containers ffswak can write, by output filename extension. Omitted properties take the defaults in
-# OutputContainer below:
-#
-# - audio_only: Drop any video in the inputs.
-# - audio_encoder, audio_bitrate: Used when the audio can't be stream-copied. Lossless encoders take no bitrate.
-# - lossless: Copy compatible audio regardless of its bitrate, since re-encoding it can't make it smaller.
-# - audio_copy_codecs, video_copy_codecs: Input codecs that can be stream-copied into the container. None means any.
-#   Keep these deliberately conservative: re-encoding a compatible-but-unlisted codec is preferable to producing an
-#   FFmpeg muxer failure. For example, MP4 can't hold WMV2 video.
-# - hvc1_tag: Tag HEVC video as hvc1, which macOS needs to show thumbnails and play it.
-# - ffmpeg_format: Override FFmpeg's choice of muxer from the extension.
-#
-# Opus gives the best audio quality for its size (128k is transparent for stereo music), AAC is the most widely
-# supported efficient codec, and MP3 plays nearly everywhere.
-OUTPUT_CONTAINERS = {
-    # Video containers. These use VIDEO_CODEC, AUDIO_CODEC and AUDIO_BITRATE.
-    '.mp4': dict(audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'vp9'},
-        hvc1_tag=True),
-    '.mov': dict(audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'prores'},
-        hvc1_tag=True),
-    # .m4v can contain HEVC in an MP4 container, but FFmpeg's extension guessing selects the legacy iPod muxer, which
-    # rejects HEVC.
-    '.m4v': dict(audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4'}, hvc1_tag=True,
-        ffmpeg_format='mp4'),
-    '.mkv': dict(audio_copy_codecs=None, video_copy_codecs=None),
-
-    # Audio-only containers
-    '.m4a': dict(audio_only=True, audio_copy_codecs={'aac', 'alac'}),
-    '.mp3': dict(audio_only=True, audio_encoder='libmp3lame', audio_bitrate='192k', audio_copy_codecs={'mp3'}),
-    '.opus': dict(audio_only=True, audio_encoder='libopus', audio_bitrate='128k', audio_copy_codecs={'opus'}),
-    '.flac': dict(audio_only=True, audio_encoder='flac', audio_bitrate=None, lossless=True,
-        audio_copy_codecs={'flac'}),
-    '.wav': dict(audio_only=True, audio_encoder='pcm_s16le', audio_bitrate=None, lossless=True,
-        audio_copy_codecs={'pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le'}),
-}
-
-#-----------------------------------------------------------------------------------------------------------------------
-
-import argparse, atexit, copy, datetime, ffmpeg, humanize, math, os, psutil, random
-import re, select, shlex, shutil, signal, stat, subprocess, sys, tempfile, threading, time, tomllib
+import argparse, atexit, copy, datetime, ffmpeg, humanize, json, math, os, psutil, random
+import re, select, shlex, shutil, signal, stat, subprocess, sys, tempfile, textwrap, threading, time, tomllib
 from importlib.metadata import PackageNotFoundError, version
 
 from enum import Enum
@@ -106,37 +14,10 @@ from rich.markup import escape
 from rich.progress import Progress, ProgressColumn, BarColumn, TextColumn, TimeRemainingColumn
 from rich.text import Text
 from rich.traceback import install as install_pretty_exceptions
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from typing import NamedTuple
 
 #-----------------------------------------------------------------------------------------------------------------------
-
-# A recognized audio stream can omit its bit rate, particularly in Matroska. Zero is a sentinel for that case: it is
-# enough to retain or stream-copy the audio, while a filtered stream is re-encoded at the configured AAC bitrate.
-UNKNOWN_AUDIO_BITRATE = 0
-
-@dataclass(frozen=True)
-class OutputContainer:
-    extension: str
-    audio_only: bool = False
-    audio_encoder: str = AUDIO_CODEC
-    audio_bitrate: str | None = AUDIO_BITRATE
-    lossless: bool = False
-    audio_copy_codecs: set | frozenset | None = frozenset()
-    video_copy_codecs: set | frozenset | None = frozenset()
-    hvc1_tag: bool = False
-    ffmpeg_format: str | None = None
-
-    def can_copy_audio_codec(self, codec):
-        return self.audio_copy_codecs is None or codec in self.audio_copy_codecs
-
-    def can_copy_video_codec(self, codec):
-        return self.video_copy_codecs is None or codec in self.video_copy_codecs
-
-OUTPUT_CONTAINERS = {extension: OutputContainer(extension, **properties)
-    for extension, properties in OUTPUT_CONTAINERS.items()}
-
-DEFAULT_OUTPUT_DIR = os.path.expanduser(DEFAULT_OUTPUT_DIR)
 
 # Require Python 3.11 so installations receive a currently supported interpreter.
 MIN_PYTHON_MAJOR = 3
@@ -145,6 +26,356 @@ MIN_PYTHON_MINOR = 11
 if sys.version_info < (MIN_PYTHON_MAJOR, MIN_PYTHON_MINOR):
     sys.exit(f"Error: This script requires Python {MIN_PYTHON_MAJOR}.{MIN_PYTHON_MINOR} or newer. "
              f"You are running Python {sys.version.split(' ')[0]}.")
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# A recognized audio stream can omit its bit rate, particularly in Matroska. Zero is a sentinel for that case: it is
+# enough to retain or stream-copy the audio, while a filtered stream is re-encoded at the configured AAC bitrate.
+UNKNOWN_AUDIO_BITRATE = 0
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# A container ffswak can write, identified by its output filename extension. Its properties:
+#
+# - audio_only: Drop any video in the inputs.
+# - audio_encoder, audio_bitrate: Used when the audio can't be stream-copied. Lossless encoders take no bitrate. A
+#   container that names no encoder uses the configured audio_codec and audio_bitrate.
+# - lossless: Copy compatible audio regardless of its bitrate, since re-encoding it can't make it smaller.
+# - audio_copy_codecs, video_copy_codecs: Input codecs that can be stream-copied into the container. None means any.
+#   Keep these deliberately conservative: re-encoding a compatible-but-unlisted codec is preferable to producing an
+#   FFmpeg muxer failure. For example, MP4 can't hold WMV2 video.
+# - hvc1_tag: Tag HEVC video as hvc1, which macOS needs to show thumbnails and play it.
+# - ffmpeg_format: Override FFmpeg's choice of muxer from the extension.
+@dataclass(frozen=True)
+class OutputContainer:
+    extension: str
+    audio_only: bool = False
+    audio_encoder: str | None = None
+    audio_bitrate: str | None = None
+    lossless: bool = False
+    audio_copy_codecs: set | frozenset | None = frozenset()
+    video_copy_codecs: set | frozenset | None = frozenset()
+    hvc1_tag: bool = False
+    ffmpeg_format: str | None = None
+
+    # The encoder and bitrate for audio that can't be stream-copied. A container that names no encoder uses the
+    # configured audio_codec and audio_bitrate.
+    @property
+    def audio_encoding(self):
+        if self.audio_encoder is None:
+            return CONFIG.audio_codec, CONFIG.audio_bitrate
+
+        return self.audio_encoder, self.audio_bitrate
+
+    def can_copy_audio_codec(self, codec):
+        return self.audio_copy_codecs is None or codec in self.audio_copy_codecs
+
+    def can_copy_video_codec(self, codec):
+        return self.video_copy_codecs is None or codec in self.video_copy_codecs
+
+# The containers ffswak can write, by output filename extension. Omitted properties take the defaults in
+# OutputContainer.
+#
+# Opus gives the best audio quality for its size (128k is transparent for stereo music), AAC is the most widely
+# supported efficient codec, and MP3 plays nearly everywhere.
+OUTPUT_CONTAINERS = {container.extension: container for container in (
+    # Video containers. These use the configured video_codec, audio_codec and audio_bitrate.
+    OutputContainer('.mp4', audio_copy_codecs={'aac', 'alac'},
+        video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'vp9'}, hvc1_tag=True),
+    OutputContainer('.mov', audio_copy_codecs={'aac', 'alac'},
+        video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'prores'}, hvc1_tag=True),
+    # .m4v can contain HEVC in an MP4 container, but FFmpeg's extension guessing selects the legacy iPod muxer, which
+    # rejects HEVC.
+    OutputContainer('.m4v', audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4'},
+        hvc1_tag=True, ffmpeg_format='mp4'),
+    OutputContainer('.mkv', audio_copy_codecs=None, video_copy_codecs=None),
+
+    # Audio-only containers
+    OutputContainer('.m4a', audio_only=True, audio_copy_codecs={'aac', 'alac'}),
+    OutputContainer('.mp3', audio_only=True, audio_encoder='libmp3lame', audio_bitrate='192k',
+        audio_copy_codecs={'mp3'}),
+    OutputContainer('.opus', audio_only=True, audio_encoder='libopus', audio_bitrate='128k',
+        audio_copy_codecs={'opus'}),
+    OutputContainer('.flac', audio_only=True, audio_encoder='flac', audio_bitrate=None, lossless=True,
+        audio_copy_codecs={'flac'}),
+    OutputContainer('.wav', audio_only=True, audio_encoder='pcm_s16le', audio_bitrate=None, lossless=True,
+        audio_copy_codecs={'pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le'}),
+)}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+class ConfigError(Exception):
+    pass
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# User settings. Each user can override them in their own configuration file (see Config.path()), and command-line
+# options override both. A setting the file leaves out keeps the built-in default below, so changes to these defaults
+# still reach users who have a configuration file. Each field's doc is copied into the generated template.
+@dataclass
+class Config:
+    FILENAME = 'config.toml'
+    REFERENCE_FILENAME = 'config.default.toml'
+    TEMPLATE_WIDTH = 120
+
+    output_dir: str = field(default='.', metadata=dict(
+        doc='Output directory for generated filenames, used when -O is not given. "." is the current directory, and '
+            'other relative paths are relative to it.'))
+    output_extension: str = field(default='mp4', metadata=dict(
+        doc='Output container for generated filenames, such as mp4, mov or mkv. Use -o to choose another container, '
+            'including an audio-only one.'))
+    max_dimensions: str = field(default='1920x1080', metadata=dict(
+        doc='Default for -D, the maximum output dimensions.'))
+
+    warning_threshold: float = field(default=10, metadata=dict(
+        doc='Warn if the encoded file is only this many percent smaller than the input, or less. (It always warns if '
+            'the encoded file is larger.)'))
+    copy_threshold: float = field(default=2, metadata=dict(
+        doc='Copy the input instead, if no transformations were requested and the encoded file is less than this '
+            'many percent smaller.'))
+
+    interlaced_frame_sample: int = field(default=360, metadata=dict(
+        doc='Frames to analyze for -I. Enough are needed for mpv\'s idet policy to make a meaningful decision.'))
+    interlaced_min_determined_frames: int = field(default=200, metadata=dict(
+        doc='Analyzed frames that must be classified before -I decides whether a video is interlaced.'))
+
+    vidstab_mincontrast: float = field(default=.1, metadata=dict(
+        doc='Stabilization detection: minimum contrast. Details are at https://github.com/georgmartius/vid.stab'))
+    vidstab_shakiness: int = field(default=8, metadata=dict(
+        doc='Stabilization detection: shakiness, from 1 (little) to 10. The vid.stab default is 5.'))
+    vidstab_smoothing: int = field(default=20, metadata=dict(
+        doc='Stabilization transformation: smoothing. Setting this too high sometimes crops the video more than one '
+            'would like.'))
+    vidstab_zoom: float = field(default=20, metadata=dict(
+        doc='Stabilization transformation: zoom percentage.'))
+    vidstab_zoom_option: int = field(default=2, metadata=dict(
+        doc='Stabilization transformation: optimal zoom. 0 is disabled, 1 lets strong movements lead to borders, 2 '
+            'means no borders.'))
+
+    video_codec: str = field(default='libx265', metadata=dict(
+        doc='Video encoder.'))
+    crf: int = field(default=20, metadata=dict(
+        doc='Video quality (constant rate factor). 20 gave the highest VMAF score on a video directly from an '
+            'iPhone; lower values blew up the size without improving quality.'))
+    audio_codec: str = field(default='aac', metadata=dict(
+        doc='Audio encoder for video containers and .m4a.'))
+    audio_bitrate: str = field(default='192k', metadata=dict(
+        doc='Audio bitrate for audio_codec.'))
+
+    preserved_metadata_keys: list[str] = field(default_factory=lambda: [
+        'title', 'artist', 'author', 'album', 'album_artist', 'genre', 'composer', 'copyright', 'description',
+        'comment', 'make', 'model', 'location', 'location-eng', 'com.apple.quicktime.location.ISO6709',
+    ], metadata=dict(
+        doc='Global descriptive tags that can safely describe an edited output. A tag is copied only when every '
+            'non-blank source value agrees; missing values are treated as "don\'t care." Location is included for '
+            'personal-media use; remove the location keys if you share videos and don\'t want to disclose where '
+            'they were recorded.'))
+
+    ffmpeg: str = field(default='ffmpeg', metadata=dict(
+        doc='The ffmpeg program to run, such as the full path to a particular build.'))
+
+    # Relative to the current directory at the time it's used
+    @property
+    def expanded_output_dir(self):
+        return os.path.abspath(os.path.expanduser(self.output_dir))
+
+    # The output extension with a leading dot, such as ".mp4"
+    @property
+    def output_container_extension(self):
+        return '.' + self.output_extension.lower().removeprefix('.')
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # Follows the XDG base directory specification: $XDG_CONFIG_HOME/ffswak/config.toml, or
+    # ~/.config/ffswak/config.toml.
+    @staticmethod
+    def path():
+        config_home = os.environ.get('XDG_CONFIG_HOME', '')
+
+        # The specification says to ignore a relative path.
+        if not os.path.isabs(config_home):
+            config_home = os.path.join(os.path.expanduser('~'), '.config')
+
+        return os.path.join(config_home, 'ffswak', Config.FILENAME)
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def reference_path():
+        return os.path.join(os.path.dirname(Config.path()), Config.REFERENCE_FILENAME)
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # Returns the defaults overridden by the settings in the file at path. A missing file means no overrides.
+    @classmethod
+    def load(cls, path):
+        try:
+            with open(path, 'rb') as config_file:
+                settings = tomllib.load(config_file)
+        except FileNotFoundError:
+            return cls()
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f'{path} is not valid TOML: {e}')
+        except OSError as e:
+            raise ConfigError(f'Cannot read {path}: {e.strerror}')
+
+        config_fields = {config_field.name: config_field for config_field in fields(cls)}
+
+        for name, value in settings.items():
+            if name not in config_fields:
+                raise ConfigError(f'Unknown setting {name!r} in {path}. Known settings: {", ".join(config_fields)}')
+            settings[name] = cls._checked_value(path, config_fields[name], value)
+
+        config = cls(**settings)
+
+        if config.output_container_extension not in OUTPUT_CONTAINERS:
+            raise ConfigError(f'output_extension {config.output_extension!r} in {path} is not supported. Supported '
+                f'extensions: {", ".join(OUTPUT_CONTAINERS)}')
+
+        try:
+            dimensions_type(config.max_dimensions)
+        except argparse.ArgumentTypeError as e:
+            raise ConfigError(f'max_dimensions in {path}: {e}')
+
+        return config
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _checked_value(path, config_field, value):
+        expected = config_field.type
+
+        # TOML booleans are Python ints, but are never a sensible number here.
+        if isinstance(value, bool):
+            valid = False
+        elif expected is float:
+            valid = isinstance(value, (int, float))
+        elif expected == list[str]:
+            valid = isinstance(value, list) and all(isinstance(item, str) for item in value)
+        else:
+            valid = isinstance(value, expected)
+
+        if not valid:
+            description = {int: 'a whole number', float: 'a number', str: 'a quoted string'}.get(expected,
+                'a list of quoted strings')
+            raise ConfigError(f'{config_field.name} in {path} must be {description}, not {value!r}')
+
+        return value
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _toml_value(value):
+        if isinstance(value, str):
+            # JSON string escapes are valid in TOML basic strings.
+            return json.dumps(value)
+
+        if isinstance(value, list):
+            items = textwrap.wrap(' '.join(Config._toml_value(item) + ',' for item in value),
+                width=Config.TEMPLATE_WIDTH - 6, break_long_words=False, break_on_hyphens=False)
+            return '[\n' + ''.join(f'    {line}\n' for line in items) + ']'
+
+        return repr(value)
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # A configuration file with every setting commented out, so that it documents the settings without pinning their
+    # current defaults. The user's file starts as this template; the reference copy is regenerated whenever it changes.
+    @classmethod
+    def template(cls, reference=False):
+        defaults = cls()
+
+        if reference:
+            introduction = f'ffswak\'s current built-in defaults, for reference. ffswak does not read this file, and ' \
+                f'replaces it whenever the defaults or settings change. To change a setting, edit {cls.FILENAME} ' \
+                'in this directory instead.'
+        else:
+            introduction = 'ffswak configuration. Every setting below is commented out, so ffswak uses its built-in ' \
+                'default. To change a setting, uncomment it and edit its value. Settings left commented out follow ' \
+                'any future changes to the built-in defaults. Command-line options override these settings. ' \
+                f'{cls.REFERENCE_FILENAME} in this directory always shows the current defaults and settings.'
+
+        lines = textwrap.wrap(introduction, width=cls.TEMPLATE_WIDTH, initial_indent='# ', subsequent_indent='# ')
+
+        for config_field in fields(cls):
+            lines.append('')
+            lines += textwrap.wrap(config_field.metadata['doc'], width=cls.TEMPLATE_WIDTH, initial_indent='# ',
+                subsequent_indent='# ')
+            setting = f'{config_field.name} = {cls._toml_value(getattr(defaults, config_field.name))}'
+            lines += [f'# {line}' for line in setting.split('\n')]
+
+        return '\n'.join(lines) + '\n'
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # Write the template on first run, so that users can discover the settings. Never replace an existing file.
+    @classmethod
+    def write_template(cls, path):
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'x') as config_file:
+                config_file.write(cls.template())
+        except FileExistsError:
+            return
+        except OSError as e:
+            eprint(f'[yellow1]WARNING[/]: Could not create the configuration file {escape(path)}: {e.strerror}')
+            return
+
+        cprint(f'Created the configuration file {escape(path)}. Edit it to change ffswak\'s defaults.')
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # Keep a read-only copy of the current template beside the user's file, since the user's own copy goes stale as
+    # defaults change and settings are added. It's compared by content rather than by version, so that a source checkout
+    # also stays current.
+    @classmethod
+    def write_reference(cls, path):
+        content = cls.template(reference=True)
+
+        try:
+            with open(path) as reference_file:
+                if reference_file.read() == content:
+                    return
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            eprint(f'[yellow1]WARNING[/]: Could not read {escape(path)}: {e.strerror}')
+            return
+
+        # Replace the file atomically, which works even though it's read-only, and never leaves a partial file behind.
+        directory = os.path.dirname(path)
+        try:
+            os.makedirs(directory, exist_ok=True)
+            descriptor, temporary_path = tempfile.mkstemp(dir=directory, prefix='.config.default.', suffix='.tmp')
+            try:
+                with os.fdopen(descriptor, 'w') as temporary_file:
+                    temporary_file.write(content)
+                os.chmod(temporary_path, 0o444)
+                os.replace(temporary_path, path)
+            except BaseException:
+                os.unlink(temporary_path)
+                raise
+        except OSError as e:
+            eprint(f'[yellow1]WARNING[/]: Could not write {escape(path)}: {e.strerror}')
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # Create the user's configuration file on first run, refresh the reference copy, and load the user's settings.
+    # Exits with an error message if the user's file is invalid.
+    @classmethod
+    def init_and_load(cls):
+        cls.write_template(cls.path())
+        cls.write_reference(cls.reference_path())
+
+        try:
+            return cls.load(cls.path())
+        except ConfigError as e:
+            eprint(f'[red]Error[/]: {escape(str(e))}')
+            sys.exit(1)
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+CONFIG = Config()
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -452,7 +683,7 @@ class Timeline(list):
         # An explicit filename is relative to cwd unless -O supplies a base.  The configured default directory applies
         # only to generated filenames.
         self.output_dir = output_dir if output_dir is not None else \
-            (os.getcwd() if requested_output_file is not None else DEFAULT_OUTPUT_DIR)
+            (os.getcwd() if requested_output_file is not None else CONFIG.expanded_output_dir)
         self._requested_output_file = requested_output_file
         self._output_file = None
         self.dimensions_limit = dimensions_limit
@@ -732,7 +963,7 @@ class Timeline(list):
         if self.requested_extension is not None:
             return self.requested_extension
 
-        return f'.{OUTPUT_FILENAME_EXTENSION.lower()}'
+        return CONFIG.output_container_extension
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -824,7 +1055,7 @@ class Timeline(list):
             else:
                 output_format = f"{family}{max_sub}p{max_depth}{endian}"
 
-        supported_pixel_formats = encoder_pixel_formats(FFMPEG, VIDEO_CODEC)
+        supported_pixel_formats = encoder_pixel_formats(CONFIG.ffmpeg, CONFIG.video_codec)
 
         if output_format in supported_pixel_formats:
             return output_format
@@ -848,7 +1079,7 @@ class Timeline(list):
             candidates = [candidate for candidate in parsed_candidates if candidate[1]['family'] == 'yuv']
 
         if not candidates:
-            sys.exit(f'Cannot select a pixel format for encoder {VIDEO_CODEC!r}: '
+            sys.exit(f'Cannot select a pixel format for encoder {CONFIG.video_codec!r}: '
                 f'no compatible format recognized by ffswak for {output_format}.')
 
         # Sort the candidates and choose the best. The sort order first avoids chroma downsampling, then avoids
@@ -880,7 +1111,7 @@ class Timeline(list):
             else:
                 loss_description = ', '.join(losses[:-1]) + f', and {losses[-1]}'
 
-            warn_once(f'[yellow1]WARNING[/]: {VIDEO_CODEC} cannot encode {computed_format["output_format"]}. '
+            warn_once(f'[yellow1]WARNING[/]: {CONFIG.video_codec} cannot encode {computed_format["output_format"]}. '
                 f'Using {output_format}, which may {loss_description}.')
 
         return output_format
@@ -937,7 +1168,7 @@ class Timeline(list):
         metadata = {}
         conflicting_keys = []
 
-        for key in PRESERVED_METADATA_KEYS:
+        for key in CONFIG.preserved_metadata_keys:
             values = []
             for clip in self:
                 for source_key, value in clip.source_metadata.items():
@@ -1245,13 +1476,13 @@ class Clip:
             self.stabilize = True
 
         # Detection phase options
-        self.mincontrast = VIDSTAB_MINCONTRAST
-        self.shakiness = VIDSTAB_SHAKINESS
+        self.mincontrast = CONFIG.vidstab_mincontrast
+        self.shakiness = CONFIG.vidstab_shakiness
 
         # Transformation phase options
-        self.smoothing = VIDSTAB_SMOOTHING
-        self.zoom = VIDSTAB_ZOOM
-        self.optzoom = VIDSTAB_ZOOM_OPTION
+        self.smoothing = CONFIG.vidstab_smoothing
+        self.zoom = CONFIG.vidstab_zoom
+        self.optzoom = CONFIG.vidstab_zoom_option
 
         if not self.stabilize:
             return
@@ -1396,7 +1627,7 @@ def available_encoders(ffmpeg_command):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def require_encoder(encoder, output_extension):
-    if encoder not in available_encoders(FFMPEG):
+    if encoder not in available_encoders(CONFIG.ffmpeg):
         eprint(f'[red]Error[/]: FFmpeg is missing the {encoder} encoder, which is needed to write audio to a '
             f'{output_extension} file. Install an FFmpeg build that includes it.')
         sys.exit(1)
@@ -1453,8 +1684,8 @@ def detect_interlacing(interlace_test, input_file):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def run_idet(input_file, filter_string):
-    command = [FFMPEG, '-i', input_file, '-filter:v', filter_string, '-frames:v', str(INTERLACED_FRAME_SAMPLE), '-an',
-        '-f', 'null', '-']
+    command = [CONFIG.ffmpeg, '-i', input_file, '-filter:v', filter_string, '-frames:v',
+        str(CONFIG.interlaced_frame_sample), '-an', '-f', 'null', '-']
 
     dprint_command('Test video for interlacing command', command)
 
@@ -1480,7 +1711,7 @@ def classify_idet_output(output):
     interlaced = counts['tff'] + counts['bff']
     determined = interlaced + counts['progressive']
 
-    if counts['undetermined'] > determined or determined < INTERLACED_MIN_DETERMINED_FRAMES:
+    if counts['undetermined'] > determined or determined < CONFIG.interlaced_min_determined_frames:
         return InterlaceType.UNKNOWN, counts
 
     # mpv treats as few as 5% interlaced frames as meaningful. Require a 10:1 majority before choosing field order;
@@ -1506,6 +1737,11 @@ def package_version():
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+def output_dir_description():
+    return 'the current directory' if os.path.normpath(CONFIG.output_dir) == '.' else CONFIG.output_dir
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 def global_options_parser():
     usage = '%(prog)s [global options] -- [per-file options] input_file [time_ranges ...] ' \
         '[ [per-file options] input_file [time_ranges... ] ... ]'
@@ -1519,7 +1755,8 @@ def global_options_parser():
             'file. "--" can be omitted if there are no per-file options.',
         epilog= 'Generally speaking, bitrate, frame rate, etc. will be chosen to avoid degrading the quality.\n' \
             'Width and height will be automatically adjusted (with a warning) when it\'s obvious that they are\n' \
-            'wrong. e.g. Width and height will be swapped when all the inputs are portrait instead of landscape.',
+            'wrong. e.g. Width and height will be swapped when all the inputs are portrait instead of landscape.\n\n' \
+            f'Default settings, such as the output directory and encoders, are in {Config.path()}.',
         add_help=False)
 
     # These options can't be used at the per-file level
@@ -1529,7 +1766,7 @@ def global_options_parser():
 
     global_group.add_argument('-F', '--frame-rate-limit', type=positive_float_type, default=60.0,
         help='Maximum frame rate.')
-    global_group.add_argument('-D', '--dimensions-limit', type=dimensions_type, default=MAX_DIMENSIONS,
+    global_group.add_argument('-D', '--dimensions-limit', type=dimensions_type, default=CONFIG.max_dimensions,
         help='Maximum dimensions. .5 means 50%% as wide and tall; .5,1 means half as wide, full height; '
           '16:9 means the largest possible video with that aspect ratio; 1280x720 means exactly that size')
     global_group.add_argument('-o', '--output-file',
@@ -1539,7 +1776,7 @@ def global_options_parser():
         'directory. Absolute paths override -O. Existing filenames get a random suffix.')
     global_group.add_argument('-O', '--output-dir', default=None,
         help=f'Output directory, also used as the base for relative -o paths. '
-        f'Without -o, defaults to {DEFAULT_OUTPUT_DIR}.')
+        f'Without -o, defaults to {output_dir_description()}.')
     global_group.add_argument('-d', '--debug', default=False, action='store_true', help='Enable debugging messages')
 
     global_group.add_argument('--help', action='help', help='Show this help message and exit.')
@@ -1937,11 +2174,8 @@ def validate_output_extension(parser, output_file):
     if container_extension_only(output_file) is not None:
         return
 
+    # Config.load() validated the configured output_extension used for generated filenames.
     if output_file is None:
-        extension = f'.{OUTPUT_FILENAME_EXTENSION.lower()}'
-        if extension not in OUTPUT_CONTAINERS:
-            parser.error(f'OUTPUT_FILENAME_EXTENSION {OUTPUT_FILENAME_EXTENSION!r} is not supported. Supported '
-                f'extensions: {supported}')
         return
 
     extension = os.path.splitext(output_file)[1].lower()
@@ -2078,12 +2312,12 @@ def encoded_file_not_much_smaller(timeline):
     if output_size > input_size:
         cprint(f'[yellow1]WARNING[/]: Output file size is LARGER than the {comparison} '
             f'({humanize.naturalsize(output_size)} > {humanize.naturalsize(input_size)})')
-    elif percent_difference < WARNING_THRESHOLD:
+    elif percent_difference < CONFIG.warning_threshold:
         cprint(f'[yellow1]WARNING[/]: Output file size is only {percent_difference:.0f}% smaller than '
             f'the {comparison} '
             f'({humanize.naturalsize(output_size)} > {humanize.naturalsize(input_size)})')
 
-    return output_size > input_size or percent_difference < COPY_THRESHOLD
+    return output_size > input_size or percent_difference < CONFIG.copy_threshold
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2567,7 +2801,7 @@ def make_blank_1s_video(color=None, size=None, duration=1, rate=None):
 
     blank_video_file = _temporary_files.create('blank.mp4', extension='.mp4')
 
-    command = [FFMPEG, '-f', 'lavfi', '-i', f'color=color={color}:size={size}:duration=1:rate={rate}',
+    command = [CONFIG.ffmpeg, '-f', 'lavfi', '-i', f'color=color={color}:size={size}:duration=1:rate={rate}',
         blank_video_file]
 
     dprint_command('Blank video command', command)
@@ -2731,14 +2965,14 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
             named_params['vcodec'] = 'copy'
             named_params['strict'] = 'unofficial'
         else:
-            # CRF of 20 gave the highest VMAF score on a video directly from my iPhone. Any lower and the size blew
-            # up without improving quality. ffmpeg -i original.mov -i encoded.mov -lavfi libvmaf -f null
+            # The default CRF of 20 gave the highest VMAF score on a video directly from my iPhone. Any lower and the
+            # size blew up without improving quality. ffmpeg -i original.mov -i encoded.mov -lavfi libvmaf -f null
             # The best I could do was 83. I'm not sure why.
-            named_params['vcodec'] = VIDEO_CODEC
+            named_params['vcodec'] = CONFIG.video_codec
             named_params['pix_fmt'] = timeline.max_pixel_format
-            named_params['crf'] = CRF
+            named_params['crf'] = CONFIG.crf
 
-            # Ensure we don't "over-quality" videos with the -crf 20 above, ballooning the file size needlessly.
+            # Ensure we don't "over-quality" videos with the CRF above, ballooning the file size needlessly.
             named_params['maxrate'] = timeline.max_video_bitrate
             named_params['bufsize'] = 2*timeline.max_video_bitrate
 
@@ -2754,10 +2988,11 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
             named_params['acodec'] = 'copy'
         else:
             container = timeline.output_container
-            require_encoder(container.audio_encoder, container.extension)
-            named_params['acodec'] = container.audio_encoder
-            if container.audio_bitrate is not None:
-                named_params['audio_bitrate'] = container.audio_bitrate
+            audio_encoder, audio_bitrate = container.audio_encoding
+            require_encoder(audio_encoder, container.extension)
+            named_params['acodec'] = audio_encoder
+            if audio_bitrate is not None:
+                named_params['audio_bitrate'] = audio_bitrate
 
     if timeline.output_container.ffmpeg_format is not None:
         named_params['format'] = timeline.output_container.ffmpeg_format
@@ -3246,9 +3481,9 @@ class OutputSizeEstimator:
         else:
             relation = f'{-difference:.0f}% smaller'
 
-        if -difference < COPY_THRESHOLD:
+        if -difference < CONFIG.copy_threshold:
             style = 'red'
-        elif -difference < WARNING_THRESHOLD:
+        elif -difference < CONFIG.warning_threshold:
             style = 'yellow1'
         else:
             style = 'green'
@@ -3599,7 +3834,7 @@ def compute_output_dimensions(timeline):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def check_external_programs():
-    required_programs = (FFMPEG, 'ffprobe')
+    required_programs = (CONFIG.ffmpeg, 'ffprobe')
     missing_programs = [program for program in required_programs if shutil.which(program) is None]
 
     if missing_programs:
@@ -3614,7 +3849,7 @@ def check_stabilization_support(timeline):
         return
 
     try:
-        result = subprocess.run([FFMPEG, '-hide_banner', '-filters'],
+        result = subprocess.run([CONFIG.ffmpeg, '-hide_banner', '-filters'],
             capture_output=True, text=True, check=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as error:
         eprint(f'[red]Error[/]: Cannot check FFmpeg stabilization support: {error}')
@@ -3631,6 +3866,10 @@ def check_stabilization_support(timeline):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def main():
+    # Load the configuration first: it supplies the defaults shown in --help and the ffmpeg command checked below.
+    global CONFIG
+    CONFIG = Config.init_and_load()
+
     # With no arguments at all, show the help rather than an error about missing inputs.
     if len(sys.argv) == 1:
         sys.argv.append('--help')
