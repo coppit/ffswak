@@ -184,3 +184,15 @@ def test_extension_alone_uses_the_default_output_directory(app, tmp_path, monkey
     video.append(SimpleNamespace(input_file='movie.mov', video_bitrate=500000, audio_bitrate=None))
     video.clips_adjusted = True
     assert video.output_file == str(default / 'movie.mkv')
+
+
+def test_audio_only_output_is_requested_or_implied_by_the_inputs(app, tmp_path):
+    video = app.Video(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
+    video.append(SimpleNamespace(input_file='song.m4a', video_bitrate=None, audio_bitrate=128000))
+    # Only -o decides whether later inputs' video is dropped, so an audio-only first input must not drop it.
+    assert (video.audio_only_requested, video.audio_only_output, video.output_extension) == (False, True, '.m4a')
+    video.append(SimpleNamespace(input_file='movie.mov', video_bitrate=500000, audio_bitrate=128000))
+    assert (video.audio_only_requested, video.audio_only_output, video.output_extension) == (False, False, '.mp4')
+
+    video = app.Video(str(tmp_path), 'output.mp3', app.Dimensions(320, 240), 24)
+    assert (video.audio_only_requested, video.audio_only_output, video.output_extension) == (True, True, '.mp3')

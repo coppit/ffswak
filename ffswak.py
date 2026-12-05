@@ -683,21 +683,29 @@ class Video(list):
 
     #-------------------------------------------------------------------------------------------------------------------
 
-    # True when the user asked for an audio-only container, in which case any input video is ignored.
+    # True when -o names an audio-only container, in which case any input video is ignored. Unlike audio_only_output,
+    # this is known before the inputs are probed.
     @property
-    def audio_only_output(self):
+    def audio_only_requested(self):
         requested_container = OUTPUT_CONTAINERS.get(self.requested_extension)
         return requested_container is not None and requested_container.audio_only
 
     #-------------------------------------------------------------------------------------------------------------------
 
+    # True when the output will have no video: either -o names an audio-only container, or every input is audio-only.
+    @property
+    def audio_only_output(self):
+        return self.audio_only_requested or (self.max_video_bitrate is None and self.max_audio_bitrate is not None)
+
+    #-------------------------------------------------------------------------------------------------------------------
+
     @property
     def output_extension(self):
-        if self.audio_only_output:
+        if self.audio_only_requested:
             return self.requested_extension
 
         # Audio-only inputs written without an audio-only extension use M4A.
-        if self.max_video_bitrate is None and self.max_audio_bitrate is not None:
+        if self.audio_only_output:
             return '.m4a'
 
         if self.requested_extension is not None:
@@ -1896,7 +1904,7 @@ def make_clips(clip_args, video):
         attrs['start'] = time_range.start
         attrs['end'] = time_range.end
         attrs['index'] = len(video)
-        attrs['ignore_video'] = video.audio_only_output
+        attrs['ignore_video'] = video.audio_only_requested
 
         video += [ Clip(**attrs) ]
 
@@ -1985,7 +1993,7 @@ def parse_arguments():
 
         make_clips(clip_args, video)
 
-    if video.audio_only_output and video.max_audio_bitrate is None:
+    if video.audio_only_requested and video.max_audio_bitrate is None:
         global_parser.error(f'Cannot write an audio-only {video.requested_extension} file: no input has an audio '
             'track to use.')
 
@@ -3393,7 +3401,7 @@ def encode_video(video):
     tally = SourcePacketTally(video, command)
 
     try:
-        kind = 'audio' if video.max_video_bitrate is None else 'video'
+        kind = 'audio' if video.audio_only_output else 'video'
         run_ffmpeg_with_progress(tally.command, f'Running ffmpeg to encode {kind}...',
             video.output_file, video.output_duration, True, packet_tally=tally,
             size_estimator=OutputSizeEstimator(video, tally))
@@ -3636,7 +3644,7 @@ def main():
 
     encode_video(video)
 
-    kind = 'Audio' if video.max_video_bitrate is None else 'Video'
+    kind = 'Audio' if video.audio_only_output else 'Video'
     cprint(f"[violet]{kind} encoded to {video.output_file}[/]")
 
     if encoded_file_not_much_smaller(video):
