@@ -104,6 +104,22 @@ OUTPUT_CONTAINERS = {container.extension: container for container in (
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+# The kinds of video a LUT can be made for, by the name used in --lut-input and the lut_input setting. A .cube file
+# doesn't record which kind it expects, so the user has to say.
+LUT_INPUTS = {
+    'hlg': 'HLG HDR',
+    'pq': 'PQ (HDR10) HDR',
+    'sdr': 'SDR',
+}
+
+# ffprobe's color_transfer names for HDR video. Any other transfer, or none, is treated as SDR.
+HDR_TRANSFERS = {
+    'arib-std-b67': 'hlg',
+    'smpte2084': 'pq',
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 class ConfigError(Exception):
     pass
 
@@ -151,6 +167,12 @@ class Config:
     vidstab_zoom_option: int = field(default=2, metadata=dict(
         doc='Stabilization transformation: optimal zoom. 0 is disabled, 1 lets strong movements lead to borders, 2 '
             'means no borders.'))
+
+    lut_input: str = field(default='hlg', metadata=dict(
+        doc='Default for --lut-input, the kind of video that LUTs given with --lut are made for: "hlg" for the HDR '
+            'video that iPhones record by default, "pq" for HDR10 video, or "sdr" for standard (Rec.709) video. A '
+            '.cube file doesn\'t record this, so check the LUT\'s documentation. ffswak warns when a clip doesn\'t '
+            'match.'))
 
     video_codec: str = field(default='libx265', metadata=dict(
         doc='Video encoder.'))
@@ -231,6 +253,10 @@ class Config:
         if config.output_container_extension not in OUTPUT_CONTAINERS:
             raise ConfigError(f'output_extension {config.output_extension!r} in {path} is not supported. Supported '
                 f'extensions: {", ".join(OUTPUT_CONTAINERS)}')
+
+        if config.lut_input not in LUT_INPUTS:
+            raise ConfigError(f'lut_input {config.lut_input!r} in {path} is not supported. Supported values: '
+                f'{", ".join(LUT_INPUTS)}')
 
         try:
             dimensions_type(config.max_dimensions)
@@ -1340,6 +1366,7 @@ class Clip:
         self.video_bitrate, self.audio_bitrate, self.avg_frame_rate = None, None, None
         self.audio_stream_index, self.audio_codec = None, None
         self.video_codec, self.pixel_format, self.color_space = None, None, None
+        self.color_primaries, self.color_transfer = None, None
         self.interlace_type, self.presentation_rotation = None, None
 
         try:
@@ -1387,6 +1414,8 @@ class Clip:
                 self.video_codec = stream.get('codec_name')
                 self.pixel_format = self._probe_string(stream.get('pix_fmt'), self.input_file, 'video pixel format')
                 self.color_space = stream.get('color_space')
+                self.color_primaries = stream.get('color_primaries')
+                self.color_transfer = stream.get('color_transfer')
 
                 # Parse frame rate
                 fps_str = self._probe_string(stream.get('avg_frame_rate'), self.input_file, 'average frame rate')
@@ -1442,6 +1471,13 @@ class Clip:
 
             if self.video_bitrate is not None and self.audio_bitrate is not None:
                 break
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # One of the LUT_INPUTS keys
+    @property
+    def dynamic_range(self):
+        return HDR_TRANSFERS.get(self.color_transfer, 'sdr')
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -1616,6 +1652,21 @@ def encoder_pixel_formats(ffmpeg_command, encoder):
             f'Check with: {" ".join(shlex.quote(arg) for arg in command)}')
 
     return tuple(match.group(1).split())
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# FFmpeg 7.1 and newer can copy Dolby Vision metadata from the input into the video they encode, for encoders that have
+# a dolbyvision option.
+@lru_cache
+def encoder_has_dolby_vision_option(ffmpeg_command, encoder):
+    command = [ffmpeg_command, '-hide_banner', '-h', f'encoder={encoder}']
+
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.exit(f'Cannot query the options of encoder {encoder!r}: {error}')
+
+    return re.search(r'^\s*-dolbyvision\b', result.stdout, re.MULTILINE) is not None
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2023,6 +2074,19 @@ def video_file_type(arg_value):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+def lut_file_type(arg_value):
+    if not os.path.isfile(arg_value):
+        raise argparse.ArgumentTypeError(f'LUT file "{arg_value}" does not exist or is not a regular file.')
+
+    # FFmpeg's lut3d filter reads these formats, choosing by extension.
+    extension = os.path.splitext(arg_value)[1].lower()
+    if extension not in ('.cube', '.3dl', '.dat', '.m3d', '.csp'):
+        raise argparse.ArgumentTypeError(f'LUT file "{arg_value}" must be a .cube, .3dl, .dat, .m3d or .csp file.')
+
+    return os.path.abspath(arg_value)
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 def positive_int_type(arg_value):
     try:
         value = int(arg_value)
@@ -2109,22 +2173,35 @@ def add_clip_options(parser, global_args=None):
         help='Transition duration when concatenating ranges, in TIME FORMAT.')
     parser.add_argument('-I', '--interlace-test', action='store_true', default=default('interlace_test', False),
         help='Enable testing the video for interlacing.')
+    parser.add_argument('-L', '--lut', type=lut_file_type, default=default('lut', None),
+        help='Apply a 3D LUT, such as a .cube file, to grade the colors.')
+    parser.add_argument('--lut-input', choices=LUT_INPUTS, default=default('lut_input', CONFIG.lut_input),
+        help='The kind of video the LUT is made for: hlg (iPhone HDR), pq (HDR10) or sdr. ffswak warns when a clip '
+            'is a different kind. Default: %(default)s')
 
 #-----------------------------------------------------------------------------------------------------------------------
+
+# Per-file options whose value is a file
+FILE_VALUED_OPTIONS = {'-L', '--lut'}
 
 def split_clip_args(remainder_args, global_parser):
     blocks = []
     current_block = []
     found_file = False
+    previous_arg = None
 
     for arg in remainder_args:
+        # A file given as an option's value, such as a LUT, isn't an input file.
+        is_input_file = os.path.isfile(arg) and previous_arg not in FILE_VALUED_OPTIONS
+        previous_arg = arg
+
         # Finalize if we saw the file already and (1) it's a file, or (2) it's a flag (not a time string)
-        if found_file and (os.path.isfile(arg) or not is_time_range(arg)):
+        if found_file and (is_input_file or not is_time_range(arg)):
             blocks += [current_block]
             current_block = []
             found_file = False
 
-        if os.path.isfile(arg):
+        if is_input_file:
             found_file = True
 
         current_block += [arg]
@@ -2359,6 +2436,7 @@ def build_video_stream_filters(timeline, clip, kind, skip_stabilization):
 
     # Now add in the stuff that shouldn't be used for stabilization detection
     if kind == 'encode':
+        clip.video_filters += compute_lut(clip)
         clip.video_filters += compute_color(clip, timeline)
         clip.video_filters += compute_scale(clip, timeline)
         clip.video_filters += compute_unsharp(clip)
@@ -2593,6 +2671,41 @@ def compute_stabilize(clip, kind, skip_stabilization):
             stabilization_options['smoothing'] = clip.smoothing
 
         return [Filter('vidstabtransform', [], stabilization_options)]
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Apply the LUT to the clip's own RGB values, without converting between HDR and SDR. Matching LumaFusion on iPhone HLG
+# footage, this left the video HLG HDR. lut3d needs RGB, so convert YUV to it and back, then restore the color tags,
+# which the conversion can lose.
+def compute_lut(clip):
+    if clip.lut is None:
+        return []
+
+    pixel_format = parse_pixel_format(clip.pixel_format)
+    is_rgb = pixel_format['family'] == 'gbr'
+
+    # Let scale read the matrix from the frames when ffprobe didn't report it.
+    matrix = {} if clip.color_space in (None, 'unknown') else {'in_color_matrix': clip.color_space}
+
+    filters = []
+    if not is_rgb:
+        filters += [Filter('scale', [], matrix)]
+    filters += [Filter('format', [], {'pix_fmts': 'gbrpf32le'}),
+        Filter('lut3d', [], {'file': clip.lut, 'interp': 'tetrahedral'})]
+    if is_rgb:
+        filters += [Filter('format', [], {'pix_fmts': pixel_format['output_format']})]
+    else:
+        out_matrix = {} if not matrix else {'out_color_matrix': clip.color_space}
+        out_range = 'full' if pixel_format['family'] == 'yuvj' else 'limited'
+        filters += [Filter('scale', [], {**out_matrix, 'out_range': out_range}),
+            Filter('format', [], {'pix_fmts': pixel_format['output_format']})]
+
+    tags = {name: value for name, value in (('color_primaries', clip.color_primaries),
+        ('color_trc', clip.color_transfer), ('colorspace', clip.color_space)) if value not in (None, 'unknown')}
+    if tags:
+        filters += [Filter('setparams', [], tags)]
+
+    return filters
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2987,6 +3100,12 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
             # Needed for thumbnails to work on Mac
             if timeline.output_container.hvc1_tag:
                 named_params['tag:v'] = 'hvc1'
+
+            # iPhone HDR video also carries Dolby Vision metadata, which describes the colors before grading. Players
+            # that use it would undo the LUT's look, so leave it out and keep the plain HLG or PQ video.
+            if any(clip.lut is not None for clip in timeline) and \
+                    encoder_has_dolby_vision_option(CONFIG.ffmpeg, CONFIG.video_codec):
+                named_params['dolbyvision'] = 0
 
             # Helps prevent failures with some malformed input videos
             named_params['max_muxing_queue_size'] = 1024
@@ -3873,6 +3992,36 @@ def check_stabilization_support(timeline):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+# Warn about LUTs applied to a different kind of video than they're made for, and about HDR video that won't survive
+# into the output. Every video container ffswak writes can carry HDR color tags, so the container itself is never the
+# problem.
+def check_dynamic_range(timeline):
+    visual_clips = [clip for clip in timeline if clip.video_bitrate is not None and not clip.ignore_video]
+
+    for clip in visual_clips:
+        if clip.lut is not None and clip.dynamic_range != clip.lut_input:
+            warn_once(f'[yellow1]WARNING[/]: {escape(os.path.basename(clip.input_file))} is '
+                f'{LUT_INPUTS[clip.dynamic_range]} video, but the LUT {escape(os.path.basename(clip.lut))} is for '
+                f'{LUT_INPUTS[clip.lut_input]} video (--lut-input {clip.lut_input}), so its colors will likely be '
+                f'wrong. If the LUT is made for this kind of video, use --lut-input {clip.dynamic_range}.')
+
+    dynamic_ranges = {clip.dynamic_range for clip in visual_clips}
+
+    if 'hlg' not in dynamic_ranges and 'pq' not in dynamic_ranges:
+        return
+
+    if len(dynamic_ranges) > 1:
+        kinds = ' and '.join(sorted(LUT_INPUTS[dynamic_range] for dynamic_range in dynamic_ranges))
+        warn_once(f'[yellow1]WARNING[/]: Joining {kinds} clips. The output can be tagged as only one kind, so some '
+            'clips will have the wrong brightness and colors.')
+
+    output_format = timeline.max_pixel_format
+    if parse_pixel_format(output_format)['depth'] < 10:
+        warn_once(f'[yellow1]WARNING[/]: The output will be {output_format}, which has too few bits for HDR video, '
+            f'so it will show banding. Use a video_codec that supports 10-bit video, such as libx265.')
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 def main():
     # Load the configuration first: it supplies the defaults shown in --help and the ffmpeg command checked below.
     global CONFIG
@@ -3888,6 +4037,7 @@ def main():
 
     timeline = parse_arguments()
     check_stabilization_support(timeline)
+    check_dynamic_range(timeline)
 
     prepare(timeline)
 

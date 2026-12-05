@@ -162,3 +162,28 @@ def test_default_crossfade_blends_frames(media):
         fraction = index / 12
         expected = COLORS[0] * (1 - fraction) + COLORS[2] * fraction
         assert_color(frames[36+index:37+index, 16:-16, 16:-16], expected)
+
+
+def test_per_input_lut_swaps_colors_and_keeps_color_tags(media):
+    # A LUT that swaps red and blue. The second input has no LUT, and the LUT's own path must not be mistaken for an
+    # input file. The name has characters that need escaping in an FFmpeg filter graph.
+    lut = media.directory / "Swap R&B: it's.cube"
+    size = 5
+    with lut.open('w') as cube:
+        cube.write(f'LUT_3D_SIZE {size}\n')
+        for b in range(size):
+            for g in range(size):
+                for r in range(size):
+                    cube.write(f'{b / (size - 1)} {g / (size - 1)} {r / (size - 1)}\n')
+
+    first = media.encode('input1.mov', quadrants())
+    second = media.encode('input2.mov', quadrants())
+    output = media.process('-T', '0', '--', '--lut-input', 'sdr', '-L', lut, first, second)
+
+    stream = media.probe(output)['streams'][0]
+    assert (stream['color_primaries'], stream['color_transfer'], stream['color_space']) == \
+        ('smpte170m', 'smpte170m', 'smpte170m')
+
+    frames = media.decode(output)
+    assert_color(frames[:2 * FPS, 8:112, 8:152], COLORS[0][::-1])
+    assert_color(frames[2 * FPS:, 8:112, 8:152], COLORS[0])
