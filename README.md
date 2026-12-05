@@ -79,7 +79,7 @@ quality, and the stabilization parameters, with a description of each. Every set
 uses its built-in default. To change a setting, uncomment it and edit its value:
 
 ```toml
-output_dir = "~/Movies/Import"
+output_dir = "~/Movies"
 crf = 22
 ```
 
