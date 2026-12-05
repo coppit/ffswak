@@ -30,11 +30,11 @@ def write(path, text):
 
 
 def test_missing_file_uses_the_built_in_defaults(app, tmp_path):
-    assert app.load_config(tmp_path / 'missing.toml') == app.Config()
+    assert app.Config.load(tmp_path / 'missing.toml') == app.Config()
 
 
 def test_file_overrides_only_the_settings_it_sets(app, tmp_path):
-    config = app.load_config(write(tmp_path / 'config.toml',
+    config = app.Config.load(write(tmp_path / 'config.toml',
         'output_dir = "~/Movies"\ncrf = 24\nwarning_threshold = 12.5\npreserved_metadata_keys = ["title"]\n'))
     assert config.output_dir == '~/Movies'
     assert config.expanded_output_dir == os.path.expanduser('~/Movies')
@@ -50,7 +50,7 @@ def test_default_output_directory_is_the_current_directory(app, tmp_path, monkey
 
 
 def test_whole_numbers_are_accepted_for_decimal_settings(app, tmp_path):
-    assert app.load_config(write(tmp_path / 'config.toml', 'vidstab_mincontrast = 1\n')).vidstab_mincontrast == 1
+    assert app.Config.load(write(tmp_path / 'config.toml', 'vidstab_mincontrast = 1\n')).vidstab_mincontrast == 1
 
 
 @pytest.mark.parametrize('text, message', [
@@ -69,19 +69,19 @@ def test_whole_numbers_are_accepted_for_decimal_settings(app, tmp_path):
 def test_invalid_settings_name_the_file_and_setting(app, tmp_path, text, message):
     path = write(tmp_path / 'config.toml', text + '\n')
     with pytest.raises(app.ConfigError, match=message) as error:
-        app.load_config(path)
+        app.Config.load(path)
     assert str(path) in str(error.value)
 
 
 def test_output_extension_may_have_a_dot_and_any_case(app, tmp_path):
-    config = app.load_config(write(tmp_path / 'config.toml', 'output_extension = ".MKV"\n'))
+    config = app.Config.load(write(tmp_path / 'config.toml', 'output_extension = ".MKV"\n'))
     assert config.output_container_extension == '.mkv'
 
 
 def test_template_documents_every_setting_without_setting_any(app):
-    template = app.config_template()
+    template = app.Config.template()
     assert tomllib.loads(template) == {}
-    assert all(len(line) <= app.TEMPLATE_WIDTH for line in template.splitlines())
+    assert all(len(line) <= app.Config.TEMPLATE_WIDTH for line in template.splitlines())
 
     # Uncommenting every setting reproduces the built-in defaults exactly.
     uncommented = re.sub(r'^# (?=[a-z_]+ = |    "|\])', '', template, flags=re.MULTILINE)
@@ -90,44 +90,44 @@ def test_template_documents_every_setting_without_setting_any(app):
 
 def test_template_is_written_once_and_never_replaced(app, tmp_path):
     path = tmp_path / 'ffswak' / 'config.toml'
-    app.write_config_template(str(path))
-    assert path.read_text() == app.config_template()
+    app.Config.write_template(str(path))
+    assert path.read_text() == app.Config.template()
 
     path.write_text('crf = 24\n')
-    app.write_config_template(str(path))
+    app.Config.write_template(str(path))
     assert path.read_text() == 'crf = 24\n'
 
 
 def test_reference_copy_is_read_only_and_kept_current(app, tmp_path):
     path = tmp_path / 'ffswak' / 'config.default.toml'
-    app.write_reference_config(str(path))
-    assert path.read_text() == app.config_template(reference=True)
+    app.Config.write_reference(str(path))
+    assert path.read_text() == app.Config.template(reference=True)
     assert tomllib.loads(path.read_text()) == {}
     assert stat.S_IMODE(path.stat().st_mode) == 0o444
 
     # An unchanged copy is left alone.
     inode = path.stat().st_ino
-    app.write_reference_config(str(path))
+    app.Config.write_reference(str(path))
     assert path.stat().st_ino == inode
 
     # A stale copy is replaced, though it's read-only, and no temporary file is left behind.
     path.chmod(0o644)
     path.write_text('# crf = 18\n')
     path.chmod(0o444)
-    app.write_reference_config(str(path))
-    assert path.read_text() == app.config_template(reference=True)
+    app.Config.write_reference(str(path))
+    assert path.read_text() == app.Config.template(reference=True)
     assert stat.S_IMODE(path.stat().st_mode) == 0o444
     assert [entry.name for entry in path.parent.iterdir()] == ['config.default.toml']
 
 
 def test_config_path_follows_xdg(app, tmp_path, monkeypatch):
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path))
-    assert app.config_path() == str(tmp_path / 'ffswak' / 'config.toml')
+    assert app.Config.path() == str(tmp_path / 'ffswak' / 'config.toml')
 
     # The XDG specification says to ignore relative paths.
     monkeypatch.setenv('HOME', str(tmp_path / 'home'))
     monkeypatch.setenv('XDG_CONFIG_HOME', 'relative')
-    assert app.config_path() == str(tmp_path / 'home' / '.config' / 'ffswak' / 'config.toml')
+    assert app.Config.path() == str(tmp_path / 'home' / '.config' / 'ffswak' / 'config.toml')
 
 
 def test_video_containers_use_the_configured_audio_encoding(app, monkeypatch):

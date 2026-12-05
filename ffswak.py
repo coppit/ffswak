@@ -102,11 +102,20 @@ if sys.version_info < (MIN_PYTHON_MAJOR, MIN_PYTHON_MINOR):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# User settings. Each user can override them in their own configuration file (see config_path()), and command-line
+class ConfigError(Exception):
+    pass
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# User settings. Each user can override them in their own configuration file (see Config.path()), and command-line
 # options override both. A setting the file leaves out keeps the built-in default below, so changes to these defaults
 # still reach users who have a configuration file. Each field's doc is copied into the generated template.
 @dataclass
 class Config:
+    FILENAME = 'config.toml'
+    REFERENCE_FILENAME = 'config.default.toml'
+    TEMPLATE_WIDTH = 120
+
     output_dir: str = field(default='.', metadata=dict(
         doc='Output directory for generated filenames, used when -O is not given. "." is the current directory, and '
             'other relative paths are relative to it.'))
@@ -173,178 +182,183 @@ class Config:
     def output_container_extension(self):
         return '.' + self.output_extension.lower().removeprefix('.')
 
-CONFIG = Config()
+    #-------------------------------------------------------------------------------------------------------------------
 
-#-----------------------------------------------------------------------------------------------------------------------
+    # Follows the XDG base directory specification: $XDG_CONFIG_HOME/ffswak/config.toml, or
+    # ~/.config/ffswak/config.toml.
+    @staticmethod
+    def path():
+        config_home = os.environ.get('XDG_CONFIG_HOME', '')
 
-class ConfigError(Exception):
-    pass
+        # The specification says to ignore a relative path.
+        if not os.path.isabs(config_home):
+            config_home = os.path.join(os.path.expanduser('~'), '.config')
 
-#-----------------------------------------------------------------------------------------------------------------------
+        return os.path.join(config_home, 'ffswak', Config.FILENAME)
 
-# Follows the XDG base directory specification: $XDG_CONFIG_HOME/ffswak/config.toml, or ~/.config/ffswak/config.toml.
-def config_path():
-    config_home = os.environ.get('XDG_CONFIG_HOME', '')
+    #-------------------------------------------------------------------------------------------------------------------
 
-    # The specification says to ignore a relative path.
-    if not os.path.isabs(config_home):
-        config_home = os.path.join(os.path.expanduser('~'), '.config')
+    @staticmethod
+    def reference_path():
+        return os.path.join(os.path.dirname(Config.path()), Config.REFERENCE_FILENAME)
 
-    return os.path.join(config_home, 'ffswak', CONFIG_FILENAME)
+    #-------------------------------------------------------------------------------------------------------------------
 
-CONFIG_FILENAME = 'config.toml'
-REFERENCE_CONFIG_FILENAME = 'config.default.toml'
-
-#-----------------------------------------------------------------------------------------------------------------------
-
-# Returns the defaults overridden by the settings in the file at path. A missing file means no overrides.
-def load_config(path):
-    try:
-        with open(path, 'rb') as config_file:
-            settings = tomllib.load(config_file)
-    except FileNotFoundError:
-        return Config()
-    except tomllib.TOMLDecodeError as e:
-        raise ConfigError(f'{path} is not valid TOML: {e}')
-    except OSError as e:
-        raise ConfigError(f'Cannot read {path}: {e.strerror}')
-
-    config_fields = {config_field.name: config_field for config_field in fields(Config)}
-
-    for name, value in settings.items():
-        if name not in config_fields:
-            raise ConfigError(f'Unknown setting {name!r} in {path}. Known settings: {", ".join(config_fields)}')
-        settings[name] = config_value(path, config_fields[name], value)
-
-    config = Config(**settings)
-
-    if config.output_container_extension not in OUTPUT_CONTAINERS:
-        raise ConfigError(f'output_extension {config.output_extension!r} in {path} is not supported. Supported '
-            f'extensions: {", ".join(OUTPUT_CONTAINERS)}')
-
-    try:
-        dimensions_type(config.max_dimensions)
-    except argparse.ArgumentTypeError as e:
-        raise ConfigError(f'max_dimensions in {path}: {e}')
-
-    return config
-
-#-----------------------------------------------------------------------------------------------------------------------
-
-def config_value(path, config_field, value):
-    expected = config_field.type
-
-    # TOML booleans are Python ints, but are never a sensible number here.
-    if isinstance(value, bool):
-        valid = False
-    elif expected is float:
-        valid = isinstance(value, (int, float))
-    elif expected == list[str]:
-        valid = isinstance(value, list) and all(isinstance(item, str) for item in value)
-    else:
-        valid = isinstance(value, expected)
-
-    if not valid:
-        description = {int: 'a whole number', float: 'a number', str: 'a quoted string'}.get(expected,
-            'a list of quoted strings')
-        raise ConfigError(f'{config_field.name} in {path} must be {description}, not {value!r}')
-
-    return value
-
-#-----------------------------------------------------------------------------------------------------------------------
-
-def toml_value(value):
-    if isinstance(value, str):
-        # JSON string escapes are valid in TOML basic strings.
-        return json.dumps(value)
-
-    if isinstance(value, list):
-        items = textwrap.wrap(' '.join(toml_value(item) + ',' for item in value), width=TEMPLATE_WIDTH - 6,
-            break_long_words=False, break_on_hyphens=False)
-        return '[\n' + ''.join(f'    {line}\n' for line in items) + ']'
-
-    return repr(value)
-
-TEMPLATE_WIDTH = 120
-
-#-----------------------------------------------------------------------------------------------------------------------
-
-# A configuration file with every setting commented out, so that it documents the settings without pinning their
-# current defaults. The user's file starts as this template; the reference copy is regenerated whenever it changes.
-def config_template(reference=False):
-    defaults = Config()
-
-    if reference:
-        introduction = f'ffswak\'s current built-in defaults, for reference. ffswak does not read this file, and ' \
-            f'replaces it whenever the defaults or settings change. To change a setting, edit {CONFIG_FILENAME} ' \
-            'in this directory instead.'
-    else:
-        introduction = 'ffswak configuration. Every setting below is commented out, so ffswak uses its built-in ' \
-            'default. To change a setting, uncomment it and edit its value. Settings left commented out follow any ' \
-            'future changes to the built-in defaults. Command-line options override these settings. ' \
-            f'{REFERENCE_CONFIG_FILENAME} in this directory always shows the current defaults and settings.'
-
-    lines = textwrap.wrap(introduction, width=TEMPLATE_WIDTH, initial_indent='# ', subsequent_indent='# ')
-
-    for config_field in fields(Config):
-        lines.append('')
-        lines += textwrap.wrap(config_field.metadata['doc'], width=TEMPLATE_WIDTH, initial_indent='# ',
-            subsequent_indent='# ')
-        setting = f'{config_field.name} = {toml_value(getattr(defaults, config_field.name))}'
-        lines += [f'# {line}' for line in setting.split('\n')]
-
-    return '\n'.join(lines) + '\n'
-
-#-----------------------------------------------------------------------------------------------------------------------
-
-# Write the template on first run, so that users can discover the settings. Never replace an existing file.
-def write_config_template(path):
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, 'x') as config_file:
-            config_file.write(config_template())
-    except FileExistsError:
-        return
-    except OSError as e:
-        eprint(f'[yellow1]WARNING[/]: Could not create the configuration file {escape(path)}: {e.strerror}')
-        return
-
-    cprint(f'Created the configuration file {escape(path)}. Edit it to change ffswak\'s defaults.')
-
-#-----------------------------------------------------------------------------------------------------------------------
-
-# Keep a read-only copy of the current template beside the user's file, since the user's own copy goes stale as
-# defaults change and settings are added. It's compared by content rather than by version, so that a source checkout
-# also stays current.
-def write_reference_config(path):
-    content = config_template(reference=True)
-
-    try:
-        with open(path) as reference_file:
-            if reference_file.read() == content:
-                return
-    except FileNotFoundError:
-        pass
-    except OSError as e:
-        eprint(f'[yellow1]WARNING[/]: Could not read {escape(path)}: {e.strerror}')
-        return
-
-    # Replace the file atomically, which works even though it's read-only, and never leaves a partial file behind.
-    directory = os.path.dirname(path)
-    try:
-        os.makedirs(directory, exist_ok=True)
-        descriptor, temporary_path = tempfile.mkstemp(dir=directory, prefix='.config.default.', suffix='.tmp')
+    # Returns the defaults overridden by the settings in the file at path. A missing file means no overrides.
+    @classmethod
+    def load(cls, path):
         try:
-            with os.fdopen(descriptor, 'w') as temporary_file:
-                temporary_file.write(content)
-            os.chmod(temporary_path, 0o444)
-            os.replace(temporary_path, path)
-        except BaseException:
-            os.unlink(temporary_path)
-            raise
-    except OSError as e:
-        eprint(f'[yellow1]WARNING[/]: Could not write {escape(path)}: {e.strerror}')
+            with open(path, 'rb') as config_file:
+                settings = tomllib.load(config_file)
+        except FileNotFoundError:
+            return cls()
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f'{path} is not valid TOML: {e}')
+        except OSError as e:
+            raise ConfigError(f'Cannot read {path}: {e.strerror}')
 
+        config_fields = {config_field.name: config_field for config_field in fields(cls)}
+
+        for name, value in settings.items():
+            if name not in config_fields:
+                raise ConfigError(f'Unknown setting {name!r} in {path}. Known settings: {", ".join(config_fields)}')
+            settings[name] = cls._checked_value(path, config_fields[name], value)
+
+        config = cls(**settings)
+
+        if config.output_container_extension not in OUTPUT_CONTAINERS:
+            raise ConfigError(f'output_extension {config.output_extension!r} in {path} is not supported. Supported '
+                f'extensions: {", ".join(OUTPUT_CONTAINERS)}')
+
+        try:
+            dimensions_type(config.max_dimensions)
+        except argparse.ArgumentTypeError as e:
+            raise ConfigError(f'max_dimensions in {path}: {e}')
+
+        return config
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _checked_value(path, config_field, value):
+        expected = config_field.type
+
+        # TOML booleans are Python ints, but are never a sensible number here.
+        if isinstance(value, bool):
+            valid = False
+        elif expected is float:
+            valid = isinstance(value, (int, float))
+        elif expected == list[str]:
+            valid = isinstance(value, list) and all(isinstance(item, str) for item in value)
+        else:
+            valid = isinstance(value, expected)
+
+        if not valid:
+            description = {int: 'a whole number', float: 'a number', str: 'a quoted string'}.get(expected,
+                'a list of quoted strings')
+            raise ConfigError(f'{config_field.name} in {path} must be {description}, not {value!r}')
+
+        return value
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _toml_value(value):
+        if isinstance(value, str):
+            # JSON string escapes are valid in TOML basic strings.
+            return json.dumps(value)
+
+        if isinstance(value, list):
+            items = textwrap.wrap(' '.join(Config._toml_value(item) + ',' for item in value),
+                width=Config.TEMPLATE_WIDTH - 6, break_long_words=False, break_on_hyphens=False)
+            return '[\n' + ''.join(f'    {line}\n' for line in items) + ']'
+
+        return repr(value)
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # A configuration file with every setting commented out, so that it documents the settings without pinning their
+    # current defaults. The user's file starts as this template; the reference copy is regenerated whenever it changes.
+    @classmethod
+    def template(cls, reference=False):
+        defaults = cls()
+
+        if reference:
+            introduction = f'ffswak\'s current built-in defaults, for reference. ffswak does not read this file, and ' \
+                f'replaces it whenever the defaults or settings change. To change a setting, edit {cls.FILENAME} ' \
+                'in this directory instead.'
+        else:
+            introduction = 'ffswak configuration. Every setting below is commented out, so ffswak uses its built-in ' \
+                'default. To change a setting, uncomment it and edit its value. Settings left commented out follow ' \
+                'any future changes to the built-in defaults. Command-line options override these settings. ' \
+                f'{cls.REFERENCE_FILENAME} in this directory always shows the current defaults and settings.'
+
+        lines = textwrap.wrap(introduction, width=cls.TEMPLATE_WIDTH, initial_indent='# ', subsequent_indent='# ')
+
+        for config_field in fields(cls):
+            lines.append('')
+            lines += textwrap.wrap(config_field.metadata['doc'], width=cls.TEMPLATE_WIDTH, initial_indent='# ',
+                subsequent_indent='# ')
+            setting = f'{config_field.name} = {cls._toml_value(getattr(defaults, config_field.name))}'
+            lines += [f'# {line}' for line in setting.split('\n')]
+
+        return '\n'.join(lines) + '\n'
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # Write the template on first run, so that users can discover the settings. Never replace an existing file.
+    @classmethod
+    def write_template(cls, path):
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'x') as config_file:
+                config_file.write(cls.template())
+        except FileExistsError:
+            return
+        except OSError as e:
+            eprint(f'[yellow1]WARNING[/]: Could not create the configuration file {escape(path)}: {e.strerror}')
+            return
+
+        cprint(f'Created the configuration file {escape(path)}. Edit it to change ffswak\'s defaults.')
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # Keep a read-only copy of the current template beside the user's file, since the user's own copy goes stale as
+    # defaults change and settings are added. It's compared by content rather than by version, so that a source checkout
+    # also stays current.
+    @classmethod
+    def write_reference(cls, path):
+        content = cls.template(reference=True)
+
+        try:
+            with open(path) as reference_file:
+                if reference_file.read() == content:
+                    return
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            eprint(f'[yellow1]WARNING[/]: Could not read {escape(path)}: {e.strerror}')
+            return
+
+        # Replace the file atomically, which works even though it's read-only, and never leaves a partial file behind.
+        directory = os.path.dirname(path)
+        try:
+            os.makedirs(directory, exist_ok=True)
+            descriptor, temporary_path = tempfile.mkstemp(dir=directory, prefix='.config.default.', suffix='.tmp')
+            try:
+                with os.fdopen(descriptor, 'w') as temporary_file:
+                    temporary_file.write(content)
+                os.chmod(temporary_path, 0o444)
+                os.replace(temporary_path, path)
+            except BaseException:
+                os.unlink(temporary_path)
+                raise
+        except OSError as e:
+            eprint(f'[yellow1]WARNING[/]: Could not write {escape(path)}: {e.strerror}')
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+CONFIG = Config()
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -1711,7 +1725,7 @@ def global_options_parser():
         epilog= 'Generally speaking, bitrate, frame rate, etc. will be chosen to avoid degrading the quality.\n' \
             'Width and height will be automatically adjusted (with a warning) when it\'s obvious that they are\n' \
             'wrong. e.g. Width and height will be swapped when all the inputs are portrait instead of landscape.\n\n' \
-            f'Default settings, such as the output directory and encoders, are in {config_path()}.',
+            f'Default settings, such as the output directory and encoders, are in {Config.path()}.',
         add_help=False)
 
     # These options can't be used at the per-file level
@@ -2129,7 +2143,7 @@ def validate_output_extension(parser, output_file):
     if container_extension_only(output_file) is not None:
         return
 
-    # load_config() validated the configured output_extension used for generated filenames.
+    # Config.load() validated the configured output_extension used for generated filenames.
     if output_file is None:
         return
 
@@ -3823,11 +3837,10 @@ def check_stabilization_support(timeline):
 def main():
     # Load the configuration first: it supplies the defaults shown in --help and the ffmpeg command checked below.
     global CONFIG
-    path = config_path()
-    write_config_template(path)
-    write_reference_config(os.path.join(os.path.dirname(path), REFERENCE_CONFIG_FILENAME))
+    Config.write_template(Config.path())
+    Config.write_reference(Config.reference_path())
     try:
-        CONFIG = load_config(path)
+        CONFIG = Config.load(Config.path())
     except ConfigError as e:
         eprint(f'[red]Error[/]: {escape(str(e))}')
         sys.exit(1)
