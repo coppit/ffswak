@@ -136,7 +136,7 @@ def test_output_directory_and_filename_resolution(app, tmp_path, monkeypatch, ca
 def test_default_output_directory_only_applies_to_generated_names(app, tmp_path, monkeypatch):
     from types import SimpleNamespace
     default = tmp_path / 'default'
-    monkeypatch.setattr(app, 'DEFAULT_OUTPUT_DIR', str(default))
+    monkeypatch.setattr(app.CONFIG, 'output_dir', str(default))
     monkeypatch.chdir(tmp_path)
     for requested, expected in [(None, default / 'movie.mp4'), ('nested/file.mp4', tmp_path / 'nested/file.mp4')]:
         timeline = app.Timeline(None, requested, app.Dimensions(320, 240), 24)
@@ -178,7 +178,7 @@ def test_m4v_output_supports_hevc(media, extension):
 
 def test_extension_alone_uses_the_default_output_directory(app, tmp_path, monkeypatch):
     default = tmp_path / 'default'
-    monkeypatch.setattr(app, 'DEFAULT_OUTPUT_DIR', str(default))
+    monkeypatch.setattr(app.CONFIG, 'output_dir', str(default))
     monkeypatch.chdir(tmp_path)
     timeline = app.Timeline(None, 'MKV', app.Dimensions(320, 240), 24)
     timeline.append(SimpleNamespace(input_file='movie.mov', video_bitrate=500000, audio_bitrate=None))

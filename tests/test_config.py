@@ -1,0 +1,137 @@
+"""The user's configuration file: built-in defaults, overrides, validation and the first-run template."""
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+import threading
+import tomllib
+
+import pytest
+from conftest import ROOT
+
+
+@pytest.fixture
+def app():
+    # Import safely without running the CLI; restore the exception hooks installed by Rich.
+    spec = importlib.util.spec_from_file_location('ffswak_config', ROOT / 'ffswak.py')
+    module = importlib.util.module_from_spec(spec)
+    old_sys, old_thread = sys.excepthook, threading.excepthook
+    spec.loader.exec_module(module)
+    yield module
+    sys.excepthook = old_sys
+    threading.excepthook = old_thread
+
+
+def write(path, text):
+    path.write_text(text)
+    return path
+
+
+def test_missing_file_uses_the_built_in_defaults(app, tmp_path):
+    assert app.load_config(tmp_path / 'missing.toml') == app.Config()
+
+
+def test_file_overrides_only_the_settings_it_sets(app, tmp_path):
+    config = app.load_config(write(tmp_path / 'config.toml',
+        'output_dir = "~/Movies"\ncrf = 24\nwarning_threshold = 12.5\npreserved_metadata_keys = ["title"]\n'))
+    assert config.output_dir == '~/Movies'
+    assert config.expanded_output_dir == os.path.expanduser('~/Movies')
+    assert config.crf == 24
+    assert config.warning_threshold == 12.5
+    assert config.preserved_metadata_keys == ['title']
+    assert config.video_codec == app.Config().video_codec
+
+
+def test_whole_numbers_are_accepted_for_decimal_settings(app, tmp_path):
+    assert app.load_config(write(tmp_path / 'config.toml', 'vidstab_mincontrast = 1\n')).vidstab_mincontrast == 1
+
+
+@pytest.mark.parametrize('text, message', [
+    ('crf = "20"', 'crf .* must be a whole number'),
+    ('crf = 20.5', 'crf .* must be a whole number'),
+    ('crf = true', 'crf .* must be a whole number'),
+    ('copy_threshold = "2"', 'copy_threshold .* must be a number'),
+    ('video_codec = 265', 'video_codec .* must be a quoted string'),
+    ('preserved_metadata_keys = "title"', 'preserved_metadata_keys .* must be a list of quoted strings'),
+    ('preserved_metadata_keys = ["title", 1]', 'preserved_metadata_keys .* must be a list of quoted strings'),
+    ('vidstab_shakyness = 8', "Unknown setting 'vidstab_shakyness'"),
+    ('crf = ', 'is not valid TOML'),
+    ('output_extension = "avi"', "output_extension 'avi' .* is not supported"),
+    ('max_dimensions = "big"', 'max_dimensions .* Invalid dimensions format'),
+])
+def test_invalid_settings_name_the_file_and_setting(app, tmp_path, text, message):
+    path = write(tmp_path / 'config.toml', text + '\n')
+    with pytest.raises(app.ConfigError, match=message) as error:
+        app.load_config(path)
+    assert str(path) in str(error.value)
+
+
+def test_output_extension_may_have_a_dot_and_any_case(app, tmp_path):
+    config = app.load_config(write(tmp_path / 'config.toml', 'output_extension = ".MKV"\n'))
+    assert config.output_container_extension == '.mkv'
+
+
+def test_template_documents_every_setting_without_setting_any(app):
+    template = app.config_template()
+    assert tomllib.loads(template) == {}
+    assert all(len(line) <= app.TEMPLATE_WIDTH for line in template.splitlines())
+
+    # Uncommenting every setting reproduces the built-in defaults exactly.
+    uncommented = re.sub(r'^# (?=[a-z_]+ = |    "|\])', '', template, flags=re.MULTILINE)
+    assert app.Config(**tomllib.loads(uncommented)) == app.Config()
+
+
+def test_template_is_written_once_and_never_replaced(app, tmp_path):
+    path = tmp_path / 'ffswak' / 'config.toml'
+    app.write_config_template(str(path))
+    assert path.read_text() == app.config_template()
+
+    path.write_text('crf = 24\n')
+    app.write_config_template(str(path))
+    assert path.read_text() == 'crf = 24\n'
+
+
+def test_config_path_follows_xdg(app, tmp_path, monkeypatch):
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path))
+    assert app.config_path() == str(tmp_path / 'ffswak' / 'config.toml')
+
+    # The XDG specification says to ignore relative paths.
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    monkeypatch.setenv('XDG_CONFIG_HOME', 'relative')
+    assert app.config_path() == str(tmp_path / 'home' / '.config' / 'ffswak' / 'config.toml')
+
+
+def test_video_containers_use_the_configured_audio_encoding(app, monkeypatch):
+    monkeypatch.setattr(app.CONFIG, 'audio_codec', 'libopus')
+    monkeypatch.setattr(app.CONFIG, 'audio_bitrate', '160k')
+    assert app.OUTPUT_CONTAINERS['.mkv'].audio_encoding == ('libopus', '160k')
+    assert app.OUTPUT_CONTAINERS['.m4a'].audio_encoding == ('libopus', '160k')
+    assert app.OUTPUT_CONTAINERS['.mp3'].audio_encoding == ('libmp3lame', '192k')
+    assert app.OUTPUT_CONTAINERS['.flac'].audio_encoding == ('flac', None)
+
+
+def run_ffswak(config_home, *args):
+    return subprocess.run([sys.executable, ROOT / 'ffswak.py', *args], capture_output=True, text=True,
+        env={**os.environ, 'XDG_CONFIG_HOME': str(config_home), 'NO_COLOR': '1', 'COLUMNS': '200'})
+
+
+def test_first_run_creates_the_template_and_help_shows_configured_defaults(tmp_path):
+    result = run_ffswak(tmp_path, '--help')
+    path = tmp_path / 'ffswak' / 'config.toml'
+    assert result.returncode == 0
+    assert path.exists()
+    assert 'Created the configuration file' in result.stdout
+
+    path.write_text('output_dir = "/srv/videos"\n')
+    result = run_ffswak(tmp_path, '--help')
+    assert 'Created the configuration file' not in result.stdout
+    assert 'defaults to /srv/videos' in result.stdout
+
+
+def test_invalid_configuration_stops_with_an_error(tmp_path):
+    (tmp_path / 'ffswak').mkdir()
+    (tmp_path / 'ffswak' / 'config.toml').write_text('crf = "high"\n')
+    result = run_ffswak(tmp_path, '--help')
+    assert result.returncode == 1
+    assert 'crf' in result.stderr and 'must be a whole number' in result.stderr
