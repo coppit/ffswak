@@ -390,6 +390,10 @@ class Dimensions:
         if self.width <= 0 or self.height <= 0:
             raise ValueError("Dimensions must be positive integers.")
 
+    # Allow "width, height = dimensions"
+    def __iter__(self):
+        return iter((self.width, self.height))
+
     def __int__(self):
         return self.width * self.height
 
@@ -434,6 +438,10 @@ class DimensionLimit:
         if type == DimensionLimitType.RELATIVE and not (width <= 1 and height <= 1):
             raise ValueError("Relative dimension limits must not exceed 1.")
 
+    # Allow "type, width, height = limit"
+    def __iter__(self):
+        return iter((self.type, self.width, self.height))
+
     def __str__(self):
         separator = {DimensionLimitType.PIXELS: 'x', DimensionLimitType.RELATIVE: ',',
             DimensionLimitType.ASPECT: ':'}[self.type]
@@ -454,7 +462,7 @@ class DimensionLimit:
         if self.type != DimensionLimitType.PIXELS:
             return dimensions
 
-        width, height = dimensions.width, dimensions.height
+        width, height = dimensions
         if width > self.width:
             height *= self.width / width
             width = self.width
