@@ -44,6 +44,8 @@ CRF = 20
 AUDIO_CODEC = 'aac'
 AUDIO_BITRATE = '192k'
 
+#-----------------------------------------------------------------------------------------------------------------------
+
 # Containers that ffswak can write. Audio-only containers drop any video in the inputs, and map to the encoder used
 # when the audio can't be stream-copied. Opus gives the best quality for its size, AAC is the most widely supported
 # efficient codec, and MP3 plays nearly everywhere.
