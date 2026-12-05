@@ -13,7 +13,7 @@ from test_metadata_errors import app  # noqa: F401
 def clip(path, start, end, *, audio=None, video=True):
     return SimpleNamespace(input_file=str(path), start=start, end=end,
         input_dims=(160, 96) if video else None, video_filters=[], audio_filters=[],
-        audio_stream_index=audio)
+        audio_stream_index=audio, encode_video_input=None, encode_audio_input=None)
 
 
 def oracle(path, start, end, streams):

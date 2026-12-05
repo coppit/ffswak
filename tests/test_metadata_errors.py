@@ -323,8 +323,8 @@ def test_stabilization_check_errors_if_filter_query_fails(app, monkeypatch):
 
 
 def test_tripod_implies_stabilization_and_uses_each_filter_option_type(app):
-    clip = SimpleNamespace(stabilize=False, tripod=1, video_bitrate=100000, mincontrast=.1, shakiness=8,
-                           avg_frame_rate=app.Fraction(24, 1), transforms_file='transforms.trf', smoothing=20)
+    clip = SimpleNamespace(stabilize=False, tripod=1, ignore_video=False, video_bitrate=100000, mincontrast=.1,
+                           shakiness=8, avg_frame_rate=app.Fraction(24, 1), transforms_file='transforms.trf', smoothing=20)
     app.Clip._set_stabilization_parameters(clip)
     assert clip.stabilize
     assert app.compute_stabilize(clip, 'prep', False) == [
