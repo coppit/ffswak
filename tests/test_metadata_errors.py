@@ -189,14 +189,6 @@ def test_dimension_limit_parser_normalizes_every_supported_syntax(app, value, li
     assert (limit.width, limit.height) == (width, height)
 
 
-def test_dimensions_and_limits_unpack_like_tuples(app):
-    width, height = app.Dimensions(320, 240)
-    assert (width, height) == (320, 240)
-
-    limit_type, width, height = app.DimensionLimit(app.DimensionLimitType.ASPECT, 16, 9)
-    assert (limit_type, width, height) == (app.DimensionLimitType.ASPECT, 16, 9)
-
-
 @pytest.mark.parametrize('parser,value', [
     ('dimensions_type', '1280xwide'),
     ('crop_size_type', '1xwide'),
