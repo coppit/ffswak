@@ -46,7 +46,7 @@ def test_encoder_pixel_formats_are_cached_per_encoder(app, monkeypatch):
 def test_debug_output_applies_one_style_to_paths_with_spaces(app, monkeypatch):
     messages = []
     monkeypatch.setattr(app, '_debug', True)
-    monkeypatch.setattr(app.dprint, 'pending', '')
+    monkeypatch.delattr(app.dprint, 'pending', raising=False)
     monkeypatch.setattr(app, 'cprint', lambda text, **kwargs: messages.append((text, kwargs)))
 
     path = '/tmp/a file with spaces 2026.mp4'

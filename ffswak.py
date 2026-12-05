@@ -370,6 +370,9 @@ def dprint(*args, **kwargs):
     if not _debug:
         return
 
+    if not hasattr(dprint, 'pending'):
+        dprint.pending = ''
+
     sep = kwargs.pop("sep", " ")
     end = kwargs.pop("end", "\n")
 
@@ -414,8 +417,6 @@ def dprint(*args, **kwargs):
         else:
             # incomplete line stays in buffer
             dprint.pending = line
-
-dprint.pending = ''
 
 #-----------------------------------------------------------------------------------------------------------------------
 
