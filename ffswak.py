@@ -97,7 +97,6 @@ import argparse, atexit, copy, datetime, ffmpeg, humanize, math, os, psutil, ran
 import re, select, shlex, shutil, signal, stat, subprocess, sys, tempfile, threading, time, tomllib
 from importlib.metadata import PackageNotFoundError, version
 
-from collections import namedtuple
 from enum import Enum
 from fractions import Fraction as FractionBase
 from functools import cached_property, lru_cache
@@ -108,6 +107,7 @@ from rich.progress import Progress, ProgressColumn, BarColumn, TextColumn, TimeR
 from rich.text import Text
 from rich.traceback import install as install_pretty_exceptions
 from dataclasses import dataclass
+from typing import NamedTuple
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -148,15 +148,16 @@ if sys.version_info < (MIN_PYTHON_MAJOR, MIN_PYTHON_MINOR):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-class Dimensions( namedtuple('Dimensions', ['width', 'height']) ):
-    def __new__(cls, width, height):
-        # Perform validation on the arguments before the object is created.
-        if not isinstance(width, int) or not isinstance(height, int):
-            raise TypeError("Dimensions must be integers.")
-        if width <= 0 or height <= 0:
-            raise ValueError("Dimensions must be positive integers.")
+@dataclass(frozen=True)
+class Dimensions:
+    width: int
+    height: int
 
-        return super().__new__(cls, width, height)
+    def __post_init__(self):
+        if not isinstance(self.width, int) or not isinstance(self.height, int):
+            raise TypeError("Dimensions must be integers.")
+        if self.width <= 0 or self.height <= 0:
+            raise ValueError("Dimensions must be positive integers.")
 
     def __int__(self):
         return self.width * self.height
@@ -183,8 +184,14 @@ class DimensionLimitType(Enum):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-class DimensionLimit( namedtuple('DimensionLimit', ['type', 'width', 'height']) ):
-    def __new__(cls, type, width, height):
+@dataclass(frozen=True)
+class DimensionLimit:
+    type: DimensionLimitType
+    width: int | float
+    height: int | float
+
+    def __post_init__(self):
+        type, width, height = self.type, self.width, self.height
         if not isinstance(type, DimensionLimitType):
             raise TypeError("Dimension limit type must be a DimensionLimitType.")
         if not isinstance(width, (int, float)) or not isinstance(height, (int, float)):
@@ -195,8 +202,6 @@ class DimensionLimit( namedtuple('DimensionLimit', ['type', 'width', 'height']) 
             raise TypeError("Pixel dimension limits must be integers.")
         if type == DimensionLimitType.RELATIVE and not (width <= 1 and height <= 1):
             raise ValueError("Relative dimension limits must not exceed 1.")
-
-        return super().__new__(cls, type, width, height)
 
     def __str__(self):
         separator = {DimensionLimitType.PIXELS: 'x', DimensionLimitType.RELATIVE: ',',
@@ -218,7 +223,7 @@ class DimensionLimit( namedtuple('DimensionLimit', ['type', 'width', 'height']) 
         if self.type != DimensionLimitType.PIXELS:
             return dimensions
 
-        width, height = dimensions
+        width, height = dimensions.width, dimensions.height
         if width > self.width:
             height *= self.width / width
             width = self.width
@@ -264,19 +269,22 @@ class InterlaceType(Enum):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+@dataclass(frozen=True)
 class Crop:
-    def __init__(self, crop_type, width, height, x, y):
-        assert(x in ('l', 'c', 'r') or isinstance(x, float) and 0 <= x <= 1)
-        assert(y in ('t', 'm', 'b') or isinstance(y, float) and 0 <= y <= 1)
+    type: CropType
+    width: int | float
+    height: int | float
+    # 'l', 'c' or 'r', or a fraction of the free width
+    x: str | float
+    # 't', 'm' or 'b', or a fraction of the free height
+    y: str | float
 
-        if crop_type == CropType.FRACTION: assert(0 < width <= 1 and 0 < height <= 1)
-        if crop_type == CropType.PIXELS: assert(width == int(width) and height == int(height))
+    def __post_init__(self):
+        assert(self.x in ('l', 'c', 'r') or isinstance(self.x, float) and 0 <= self.x <= 1)
+        assert(self.y in ('t', 'm', 'b') or isinstance(self.y, float) and 0 <= self.y <= 1)
 
-        self.type = crop_type
-        self.width = width
-        self.height = height
-        self.x = x
-        self.y = y
+        if self.type == CropType.FRACTION: assert(0 < self.width <= 1 and 0 < self.height <= 1)
+        if self.type == CropType.PIXELS: assert(self.width == int(self.width) and self.height == int(self.height))
 
     @property
     def aspect_ratio(self):
@@ -301,14 +309,20 @@ class Crop:
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-class TimeRange( namedtuple('TimeRange', ['start', 'end']) ):
+class TimeRange(NamedTuple):
+    start: float
+    # None means the end of the input
+    end: float | None
+
     def __str__(self):
         return f"{in_hms(self.start)}-{in_hms(self.end)}"
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-class Filter( namedtuple('Filter', ['name', 'args', 'options']) ):
-    pass
+class Filter(NamedTuple):
+    name: str
+    args: list
+    options: dict
 
 #-----------------------------------------------------------------------------------------------------------------------
 
