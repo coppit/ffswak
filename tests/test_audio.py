@@ -150,3 +150,61 @@ def test_trim_audio_matches_selected_video_seconds(media):
     frames = media.decode(output)
     assert_color(frames[:FPS, 16:-16,16:-16], COLORS[0])
     assert_color(frames[FPS:, 16:-16,16:-16], COLORS[2])
+
+
+@pytest.mark.parametrize('extension,codec', [('mp3', 'mp3'), ('opus', 'opus'), ('flac', 'flac'), ('wav', 'pcm_s16le'),
+                                             ('m4a', 'aac')])
+def test_audio_only_extension_drops_video_and_uses_its_codec(media, extension, codec):
+    source = media.mux_audio(media.encode('source.mov', quadrants()), (660,))
+    output = media.process('-v', '.5', source, name=f'output.{extension}')
+    streams = media.streams(output)
+    assert [(stream['codec_type'], stream['codec_name']) for stream in streams] == [('audio', codec)]
+    assert_tone(media.audio(output), .2, 1.8, 660)
+    assert rms(segment(media.audio(output), .2, 1.8)) == pytest.approx(.044, abs=.007)
+
+
+def test_audio_only_input_keeps_a_requested_audio_extension(media):
+    source = media.directory / 'audio-only.m4a'
+    run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=48000:duration=2',
+         '-c:a', 'aac', source], cwd=media.directory)
+    output = media.process('-R', source, name='output.mp3')
+    assert [stream['codec_name'] for stream in media.streams(output)] == ['mp3']
+    assert not (media.directory / 'output.m4a').exists()
+    assert_tone(media.audio(output), .2, 1.8, 660)
+
+
+def test_lossless_audio_is_copied_into_a_matching_container(media):
+    # High-bitrate lossy audio is re-encoded to save space, but re-encoding lossless audio never helps. Re-encoding
+    # this 24-bit PCM would reduce it to 16 bits.
+    source = media.directory / 'source.wav'
+    run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=48000:duration=2',
+         '-c:a', 'pcm_s24le', source], cwd=media.directory)
+    assert int(media.streams(source)[0]['bit_rate']) > 192 * 1024
+    output = media.process(source, name='output.wav')
+    assert [stream['codec_name'] for stream in media.streams(output)] == ['pcm_s24le']
+    assert_tone(media.audio(output), .2, 1.8, 660)
+
+
+@pytest.mark.parametrize('args,message', [
+    (['-o', 'output.webm'], b'Supported extensions'),
+    (['-o', 'output'], b'has no extension'),
+    (['-o', 'output.mp3', '-v', '0'], b'no input has an audio'),
+    (['-o', 'output.mp3', '-s'], b'audio-only'),
+])
+def test_unusable_output_choices_fail_before_encoding(media, args, message):
+    source = media.mux_audio(media.encode('source.mov', quadrants()))
+    result = subprocess.run([sys.executable, ROOT / 'ffswak.py', *args, source], cwd=media.directory,
+                            capture_output=True)
+    assert result.returncode != 0
+    assert message in result.stdout + result.stderr
+    assert not list(media.directory.glob('output*'))
+
+
+@pytest.mark.parametrize('choice', ['mp3', '.MP3'])
+def test_extension_alone_chooses_the_container_and_keeps_the_generated_name(media, choice):
+    source = media.mux_audio(media.encode('source.mov', quadrants()), (660,))
+    outputs = media.directory / 'outputs'
+    run([sys.executable, ROOT / 'ffswak.py', '-O', outputs, '-o', choice, source], cwd=media.directory)
+    output = outputs / f'{source.stem}.mp3'
+    assert [stream['codec_name'] for stream in media.streams(output)] == ['mp3']
+    assert_tone(media.audio(output), .2, 1.8, 660)

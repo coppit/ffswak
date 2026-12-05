@@ -88,15 +88,15 @@ def test_packet_boundary_policy_and_missing_timestamps(app):
 ])
 def test_size_comparison_uses_packet_total_or_estimate(app, tmp_path, monkeypatch,
                                                       packet_size, expected_copy, label):
-    class Video(list):
+    class Timeline(list):
         estimated_file_size = 50
         output_file = str(tmp_path / 'output.mp4')
-    video = Video([SimpleNamespace(start=1, end=2, input_duration=3, source_packet_size=packet_size)])
+    timeline = Timeline([SimpleNamespace(start=1, end=2, input_duration=3, source_packet_size=packet_size)])
     (tmp_path / 'output.mp4').write_bytes(bytes(100))
     messages = []
     monkeypatch.setattr(app, '_debug', False)
     monkeypatch.setattr(app, 'cprint', lambda text, **kwargs: messages.append(text))
-    assert app.encoded_file_not_much_smaller(video) == expected_copy
+    assert app.encoded_file_not_much_smaller(timeline) == expected_copy
     assert label in messages[0]
 
 

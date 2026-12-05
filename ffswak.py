@@ -3,7 +3,8 @@
 
 DEFAULT_OUTPUT_DIR = '~/Pictures/Import'
 
-# Implies the container type. Examples: mov, mkv, mp4
+# Implies the container type for generated filenames. Examples: mov, mkv, mp4. Use -o to choose another container,
+# including an audio-only one.
 OUTPUT_FILENAME_EXTENSION = 'mp4'
 
 MAX_DIMENSIONS='1920x1080'
@@ -50,27 +51,45 @@ PRESERVED_METADATA_KEYS = [
     'make', 'model', 'location', 'location-eng', 'com.apple.quicktime.location.ISO6709',
 ]
 
-# Stream copying is only safe when the destination container supports the input codec. Keep this deliberately
-# conservative: re-encoding a compatible-but-unlisted codec is preferable to producing an FFmpeg muxer failure.
-AUDIO_COPY_CODECS_BY_EXTENSION = {
-    '.m4a': {'aac', 'alac'},
-    '.m4v': {'aac', 'alac'},
-    '.mov': {'aac', 'alac'},
-    '.mp4': {'aac', 'alac'},
-    '.webm': {'opus', 'vorbis'},
-}
-FLEXIBLE_AUDIO_COPY_EXTENSIONS = {'.mka', '.mkv'}
-
-# The same applies to the video stream when falling back to copying it. For example, MP4 can't hold WMV2 video.
-VIDEO_COPY_CODECS_BY_EXTENSION = {
-    '.m4v': {'h264', 'hevc', 'mpeg4'},
-    '.mov': {'h264', 'hevc', 'mpeg4', 'av1', 'prores'},
-    '.mp4': {'h264', 'hevc', 'mpeg4', 'av1', 'vp9'},
-    '.webm': {'vp8', 'vp9', 'av1'},
-}
-FLEXIBLE_VIDEO_COPY_EXTENSIONS = {'.mkv'}
-
 FFMPEG = 'ffmpeg'
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The containers ffswak can write, by output filename extension. Omitted properties take the defaults in
+# OutputContainer below:
+#
+# - audio_only: Drop any video in the inputs.
+# - audio_encoder, audio_bitrate: Used when the audio can't be stream-copied. Lossless encoders take no bitrate.
+# - lossless: Copy compatible audio regardless of its bitrate, since re-encoding it can't make it smaller.
+# - audio_copy_codecs, video_copy_codecs: Input codecs that can be stream-copied into the container. None means any.
+#   Keep these deliberately conservative: re-encoding a compatible-but-unlisted codec is preferable to producing an
+#   FFmpeg muxer failure. For example, MP4 can't hold WMV2 video.
+# - hvc1_tag: Tag HEVC video as hvc1, which macOS needs to show thumbnails and play it.
+# - ffmpeg_format: Override FFmpeg's choice of muxer from the extension.
+#
+# Opus gives the best audio quality for its size (128k is transparent for stereo music), AAC is the most widely
+# supported efficient codec, and MP3 plays nearly everywhere.
+OUTPUT_CONTAINERS = {
+    # Video containers. These use VIDEO_CODEC, AUDIO_CODEC and AUDIO_BITRATE.
+    '.mp4': dict(audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'vp9'},
+        hvc1_tag=True),
+    '.mov': dict(audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'prores'},
+        hvc1_tag=True),
+    # .m4v can contain HEVC in an MP4 container, but FFmpeg's extension guessing selects the legacy iPod muxer, which
+    # rejects HEVC.
+    '.m4v': dict(audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4'}, hvc1_tag=True,
+        ffmpeg_format='mp4'),
+    '.mkv': dict(audio_copy_codecs=None, video_copy_codecs=None),
+
+    # Audio-only containers
+    '.m4a': dict(audio_only=True, audio_copy_codecs={'aac', 'alac'}),
+    '.mp3': dict(audio_only=True, audio_encoder='libmp3lame', audio_bitrate='192k', audio_copy_codecs={'mp3'}),
+    '.opus': dict(audio_only=True, audio_encoder='libopus', audio_bitrate='128k', audio_copy_codecs={'opus'}),
+    '.flac': dict(audio_only=True, audio_encoder='flac', audio_bitrate=None, lossless=True,
+        audio_copy_codecs={'flac'}),
+    '.wav': dict(audio_only=True, audio_encoder='pcm_s16le', audio_bitrate=None, lossless=True,
+        audio_copy_codecs={'pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le'}),
+}
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -88,12 +107,34 @@ from rich.markup import escape
 from rich.progress import Progress, ProgressColumn, BarColumn, TextColumn, TimeRemainingColumn
 from rich.text import Text
 from rich.traceback import install as install_pretty_exceptions
+from dataclasses import dataclass
 
 #-----------------------------------------------------------------------------------------------------------------------
 
 # A recognized audio stream can omit its bit rate, particularly in Matroska. Zero is a sentinel for that case: it is
 # enough to retain or stream-copy the audio, while a filtered stream is re-encoded at the configured AAC bitrate.
 UNKNOWN_AUDIO_BITRATE = 0
+
+@dataclass(frozen=True)
+class OutputContainer:
+    extension: str
+    audio_only: bool = False
+    audio_encoder: str = AUDIO_CODEC
+    audio_bitrate: str | None = AUDIO_BITRATE
+    lossless: bool = False
+    audio_copy_codecs: set | frozenset | None = frozenset()
+    video_copy_codecs: set | frozenset | None = frozenset()
+    hvc1_tag: bool = False
+    ffmpeg_format: str | None = None
+
+    def can_copy_audio_codec(self, codec):
+        return self.audio_copy_codecs is None or codec in self.audio_copy_codecs
+
+    def can_copy_video_codec(self, codec):
+        return self.video_copy_codecs is None or codec in self.video_copy_codecs
+
+OUTPUT_CONTAINERS = {extension: OutputContainer(extension, **properties)
+    for extension, properties in OUTPUT_CONTAINERS.items()}
 
 DEFAULT_OUTPUT_DIR = os.path.expanduser(DEFAULT_OUTPUT_DIR)
 
@@ -380,8 +421,14 @@ def dprint(*args, **kwargs):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-class Video(list):
+# The output, as the sequence of clips that make it up. The output can be a video or audio-only.
+class Timeline(list):
     def __init__(self, output_dir, requested_output_file, dimensions_limit, frame_rate_limit):
+        # "-o mp3" chooses only the container, and the filename is still generated.
+        self._requested_container_extension = container_extension_only(requested_output_file)
+        if self._requested_container_extension is not None:
+            requested_output_file = None
+
         # An explicit filename is relative to cwd unless -O supplies a base.  The configured default directory applies
         # only to generated filenames.
         self.output_dir = output_dir if output_dir is not None else \
@@ -602,11 +649,7 @@ class Video(list):
 
     @property
     def output_container_supports_video_codec(self):
-        video_codec = getattr(self[0], 'video_codec', None)
-        output_extension = self.output_extension
-
-        return output_extension in FLEXIBLE_VIDEO_COPY_EXTENSIONS or \
-            video_codec in VIDEO_COPY_CODECS_BY_EXTENSION.get(output_extension, set())
+        return self.output_container.can_copy_video_codec(getattr(self[0], 'video_codec', None))
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -619,28 +662,63 @@ class Video(list):
             if clip.audio_filters:
                 return False
 
-        if self.max_audio_bitrate > 192 * 1024:
+        container = self.output_container
+
+        # Lossless outputs never shrink by re-encoding, so copying a compatible stream is always better.
+        if self.max_audio_bitrate > 192 * 1024 and not container.lossless:
             return False
 
-        clip = self[0]
-        audio_codec = getattr(clip, 'audio_codec', None)
-        output_extension = self.output_extension
+        return container.can_copy_audio_codec(getattr(self[0], 'audio_codec', None))
 
-        return output_extension in FLEXIBLE_AUDIO_COPY_EXTENSIONS or \
-            audio_codec in AUDIO_COPY_CODECS_BY_EXTENSION.get(output_extension, set())
+    #-------------------------------------------------------------------------------------------------------------------
+
+    @property
+    def requested_extension(self):
+        if self._requested_container_extension is not None:
+            return self._requested_container_extension
+
+        if self._requested_output_file is None:
+            return None
+
+        return os.path.splitext(self._requested_output_file)[1].lower()
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # True when -o names an audio-only container, in which case any input video is ignored. Unlike audio_only_output,
+    # this is known before the inputs are probed.
+    @property
+    def audio_only_requested(self):
+        requested_container = OUTPUT_CONTAINERS.get(self.requested_extension)
+        return requested_container is not None and requested_container.audio_only
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # True when the output will have no video: either -o names an audio-only container, or every input is audio-only.
+    @property
+    def audio_only_output(self):
+        return self.audio_only_requested or (self.max_video_bitrate is None and self.max_audio_bitrate is not None)
 
     #-------------------------------------------------------------------------------------------------------------------
 
     @property
     def output_extension(self):
-        # Audio-only outputs always use M4A, regardless of the requested extension.
-        if self.max_video_bitrate is None and self.max_audio_bitrate is not None:
+        if self.audio_only_requested:
+            return self.requested_extension
+
+        # Audio-only inputs written without an audio-only extension use M4A.
+        if self.audio_only_output:
             return '.m4a'
 
-        if self._requested_output_file is not None:
-            return os.path.splitext(self._requested_output_file)[1].lower()
+        if self.requested_extension is not None:
+            return self.requested_extension
 
         return f'.{OUTPUT_FILENAME_EXTENSION.lower()}'
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    @property
+    def output_container(self):
+        return OUTPUT_CONTAINERS[self.output_extension]
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -1033,6 +1111,10 @@ class Clip:
 
         for stream in streams:
             if stream.get('codec_type') == 'video':
+                # Audio-only outputs don't use the video, so don't spend time probing or analyzing it.
+                if getattr(self, 'ignore_video', False):
+                    continue
+
                 # Let's ignore the album art stream from audio files
                 disposition = stream.get('disposition', {})
                 if disposition.get('attached_pic') or disposition.get('album_art'):
@@ -1155,6 +1237,9 @@ class Clip:
 
         if not self.stabilize:
             return
+
+        if getattr(self, 'ignore_video', False):
+            raise argparse.ArgumentTypeError('Cannot stabilize when the output file is audio-only.')
 
         if self.video_bitrate is None:
             raise argparse.ArgumentTypeError(f'Cannot stabilize a movie with no video stream.')
@@ -1287,6 +1372,29 @@ def encoder_pixel_formats(ffmpeg_command, encoder):
 #-----------------------------------------------------------------------------------------------------------------------
 
 @lru_cache
+def available_encoders(ffmpeg_command):
+    command = [ffmpeg_command, '-hide_banner', '-encoders']
+
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.exit(f'Cannot list FFmpeg encoders: {error}')
+
+    # Encoder lines look like " A....D libmp3lame           libmp3lame MP3 (MPEG audio layer 3) (codec mp3)"
+    return {fields[1] for line in result.stdout.splitlines()
+        if len(fields := line.split()) >= 2 and re.fullmatch(r'[VAS][A-Z.]{5}', fields[0])}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+def require_encoder(encoder, output_extension):
+    if encoder not in available_encoders(FFMPEG):
+        eprint(f'[red]Error[/]: FFmpeg is missing the {encoder} encoder, which is needed to write audio to a '
+            f'{output_extension} file. Install an FFmpeg build that includes it.')
+        sys.exit(1)
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+@lru_cache
 def ffprobe(input_file):
     dprint(f'  - Calling ffprobe to fetch video properties from {input_file}', style='violet', paths=[input_file])
 
@@ -1394,21 +1502,21 @@ def global_options_parser():
         '[ [per-file options] input_file [time_ranges... ] ... ]'
 
     parser = argparse.ArgumentParser(prog='ffswak', usage=usage, formatter_class=argparse.RawDescriptionHelpFormatter,
-        description='A Python wrapper for ffmpeg that simplifies common video editing tasks.\n\n' \
+        description='A Python wrapper for ffmpeg that simplifies common video and audio editing tasks.\n\n' \
             'TIME FORMAT is [[HH:]MM:]SS[.frac] or NNN[.frac] or .frac. Time ranges do not include\n' \
             'transition times. A warning will be issued if the end of an input file requires the transition to\n' \
             'include part of the specified time range.\n\n' \
-            'Global options apply to all files. Video options override global options for a specific\n' \
-            'file. "--" can be omitted if there are no per-video options.',
+            'Global options apply to all files. Per-file options override global options for a specific\n' \
+            'file. "--" can be omitted if there are no per-file options.',
         epilog= 'Generally speaking, bitrate, frame rate, etc. will be chosen to avoid degrading the quality.\n' \
             'Width and height will be automatically adjusted (with a warning) when it\'s obvious that they are\n' \
             'wrong. e.g. Width and height will be swapped when all the inputs are portrait instead of landscape.',
         add_help=False)
 
     # These options can't be used at the per-file level
-    # XXX: All of these should be passed to Video.__init__()
+    # XXX: All of these should be passed to Timeline.__init__()
     global_group = parser.add_argument_group('Global-Only Options',
-        description='General options, and options for the output video.')
+        description='General options, and options for the output file.')
 
     global_group.add_argument('-F', '--frame-rate-limit', type=positive_float_type, default=60.0,
         help='Maximum frame rate.')
@@ -1416,8 +1524,10 @@ def global_options_parser():
         help='Maximum dimensions. .5 means 50%% as wide and tall; .5,1 means half as wide, full height; '
           '16:9 means the largest possible video with that aspect ratio; 1280x720 means exactly that size')
     global_group.add_argument('-o', '--output-file',
-        help='Output file. Relative paths use -O if specified, otherwise the current directory. '
-        'Absolute paths override -O. Existing filenames get a random suffix.')
+        help='Output file. The extension chooses the container: .mp4, .mov, .m4v or .mkv for video, or .m4a, .mp3, '
+        '.opus, .flac or .wav for audio only (any video is dropped). An extension alone, such as "-o mp3", chooses '
+        'the container but keeps the generated filename. Relative paths use -O if specified, otherwise the current '
+        'directory. Absolute paths override -O. Existing filenames get a random suffix.')
     global_group.add_argument('-O', '--output-dir', default=None,
         help=f'Output directory, also used as the base for relative -o paths. '
         f'Without -o, defaults to {DEFAULT_OUTPUT_DIR}.')
@@ -1427,8 +1537,8 @@ def global_options_parser():
     global_group.add_argument('--version', action='version', version=f'%(prog)s {package_version()}',
         help='Show the package version and exit.')
 
-    clip_group = parser.add_argument_group('Video Options',
-        description='Options for videos. Can be specified at the global or per-video level.')
+    clip_group = parser.add_argument_group('Per-File Options',
+        description='Options for each input file. Can be specified at the global or per-file level.')
 
     add_clip_options(clip_group)
 
@@ -1739,7 +1849,7 @@ def add_clip_options(parser, global_args=None):
     parser.add_argument('-t', '--tripod', type=nonnegative_time_type, default=default('tripod', None),
         help='Enable tripod-mode stabilization, using the frame at the specified time as the reference.')
     parser.add_argument('-R', '--reverse', action='store_true', default=default('reverse', False),
-        help='Reverse the video.')
+        help='Reverse the clip.')
     parser.add_argument('-T', '--transition-duration', type=nonnegative_time_type,
         default=default('transition_duration', 0.5),
         help='Transition duration when concatenating ranges, in TIME FORMAT.')
@@ -1777,7 +1887,7 @@ def split_clip_args(remainder_args, global_parser):
 #-----------------------------------------------------------------------------------------------------------------------
 
 # Flatten the structure so that the video is a series of clips, each with a start and end
-def make_clips(clip_args, video):
+def make_clips(clip_args, timeline):
     if len(clip_args.time_ranges) == 0:
         time_ranges = [ TimeRange(0, None) ]
     else:
@@ -1794,9 +1904,44 @@ def make_clips(clip_args, video):
 
         attrs['start'] = time_range.start
         attrs['end'] = time_range.end
-        attrs['index'] = len(video)
+        attrs['index'] = len(timeline)
+        attrs['ignore_video'] = timeline.audio_only_requested
 
-        video += [ Clip(**attrs) ]
+        timeline += [ Clip(**attrs) ]
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Returns the extension when the -o value is only a supported container, such as "mp3" or ".MP3", without a filename.
+def container_extension_only(output_file):
+    if output_file is None:
+        return None
+
+    extension = '.' + output_file.lower().removeprefix('.')
+
+    return extension if extension in OUTPUT_CONTAINERS else None
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+def validate_output_extension(parser, output_file):
+    supported = ', '.join(OUTPUT_CONTAINERS)
+
+    if container_extension_only(output_file) is not None:
+        return
+
+    if output_file is None:
+        extension = f'.{OUTPUT_FILENAME_EXTENSION.lower()}'
+        if extension not in OUTPUT_CONTAINERS:
+            parser.error(f'OUTPUT_FILENAME_EXTENSION {OUTPUT_FILENAME_EXTENSION!r} is not supported. Supported '
+                f'extensions: {supported}')
+        return
+
+    extension = os.path.splitext(output_file)[1].lower()
+
+    if extension in OUTPUT_CONTAINERS:
+        return
+
+    description = f'extension {extension}' if extension else 'no extension'
+    parser.error(f'Output file {output_file} has {description}. Supported extensions: {supported}')
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -1827,7 +1972,9 @@ def parse_arguments():
         disable_pretty_exceptions()
         enable_pretty_exceptions()
 
-    video = Video(global_args.output_dir, global_args.output_file, global_args.dimensions_limit,
+    validate_output_extension(global_parser, global_args.output_file)
+
+    timeline = Timeline(global_args.output_dir, global_args.output_file, global_args.dimensions_limit,
         global_args.frame_rate_limit)
 
     dprint(f'Parsing remaining arguments {clips_argv}')
@@ -1845,23 +1992,27 @@ def parse_arguments():
             time_range = time_range_type(arg_value)
             clip_args.time_ranges.append(time_range)
 
-        make_clips(clip_args, video)
+        make_clips(clip_args, timeline)
 
-    video.adjust_clip_durations_for_transitions()
+    if timeline.audio_only_requested and timeline.max_audio_bitrate is None:
+        global_parser.error(f'Cannot write an audio-only {timeline.requested_extension} file: no input has an audio '
+            'track to use.')
+
+    timeline.adjust_clip_durations_for_transitions()
 
 #    dprint(f'Global args:')
 #    dprint(pformat(vars(global_args)))
 
-    # To force debug output to go before the "Video information" line below
-    video.output_duration
+    # To force debug output to go before the "Timeline information" line below
+    timeline.output_duration
 
-    dprint(f'Video information:')
-    dprint(str(video), prefix='- ', paths=[video.output_file])
+    dprint(f'Timeline information:')
+    dprint(str(timeline), prefix='- ', paths=[timeline.output_file])
 
-    dprint(f'Video Clips:')
-    dprint(pformat([vars(f) for f in video], width=CONSOLE.width))
+    dprint(f'Timeline clips:')
+    dprint(pformat([vars(f) for f in timeline], width=CONSOLE.width))
 
-    return video
+    return timeline
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -1886,21 +2037,21 @@ def print_command(text, command):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def encoded_file_not_much_smaller(video):
+def encoded_file_not_much_smaller(timeline):
     if _debug:
         return True
 
-    output_size = os.path.getsize(video.output_file)
+    output_size = os.path.getsize(timeline.output_file)
 
-    if len(video) == 1 and (video[0].start, video[0].end) == (0, video[0].input_duration):
-        input_size = os.path.getsize(video[0].input_file)
+    if len(timeline) == 1 and (timeline[0].start, timeline[0].end) == (0, timeline[0].input_duration):
+        input_size = os.path.getsize(timeline[0].input_file)
         comparison = 'original size'
-    elif all(getattr(clip, 'source_packet_size', None) is not None for clip in video) and \
-            sum(clip.source_packet_size for clip in video) > 0:
-        input_size = sum(clip.source_packet_size for clip in video)
+    elif all(getattr(clip, 'source_packet_size', None) is not None for clip in timeline) and \
+            sum(clip.source_packet_size for clip in timeline) > 0:
+        input_size = sum(clip.source_packet_size for clip in timeline)
         comparison = 'source media size, excluding container overhead,'
     else:
-        input_size = video.estimated_file_size
+        input_size = timeline.estimated_file_size
         comparison = 'estimated original size'
 
     if output_size > input_size:
@@ -1927,15 +2078,15 @@ def encoded_file_not_much_smaller(video):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def build_video_stream_filters(video, clip, kind, skip_stabilization):
+def build_video_stream_filters(timeline, clip, kind, skip_stabilization):
     # Clear out the filters from the prep run
     clip.video_filters = []
 
-    if video.max_video_bitrate is None:
+    if timeline.max_video_bitrate is None:
         return
 
     if clip.video_bitrate is None:
-        clip.video_filters += blank_video(video, clip, kind)
+        clip.video_filters += blank_video(timeline, clip, kind)
         return
 
     # First start with the transformative stuff that would affect the stabilization data.
@@ -1947,8 +2098,8 @@ def build_video_stream_filters(video, clip, kind, skip_stabilization):
     clip.video_filters += compute_reverse(clip.reverse, 'video')
 
     # Force every clip to use the max fps, so that xfade will work. Also normalize the timebase, for the same reason
-    clip.video_filters += compute_fps(video, clip, video.max_avg_frame_rate)
-    clip.video_filters += compute_timebase(video)
+    clip.video_filters += compute_fps(timeline, clip, timeline.max_avg_frame_rate)
+    clip.video_filters += compute_timebase(timeline)
 
     # Boost red for underwater
 #    clip.video_filters += [Filter('curves', [], {'red': '0/.75 .25/1 1/1'})]
@@ -1957,21 +2108,21 @@ def build_video_stream_filters(video, clip, kind, skip_stabilization):
 
     # Now add in the stuff that shouldn't be used for stabilization detection
     if kind == 'encode':
-        clip.video_filters += compute_color(clip, video)
-        clip.video_filters += compute_scale(clip, video)
+        clip.video_filters += compute_color(clip, timeline)
+        clip.video_filters += compute_scale(clip, timeline)
         clip.video_filters += compute_unsharp(clip)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def blank_video(video, clip, kind):
+def blank_video(timeline, clip, kind):
     if kind == 'prep':
         return []
 
     return [Filter('color', [], {
         'color':'black',
-        'size': video.output_dims,
+        'size': timeline.output_dims,
         'duration': clip.end-clip.start,
-        'rate': video.max_avg_frame_rate
+        'rate': timeline.max_avg_frame_rate
     })]
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -2148,16 +2299,16 @@ def compute_reverse(is_reversed, video_or_audio):
 
 # xfade needs an FPS filter even when each input already has the target rate. A single clip only needs one when -F
 # changes its rate; otherwise preserving an empty filter chain permits the direct-copy path.
-def compute_fps(video, clip, max_avg_frame_rate):
-    if len(video) == 1 and clip.avg_frame_rate == max_avg_frame_rate:
+def compute_fps(timeline, clip, max_avg_frame_rate):
+    if len(timeline) == 1 and clip.avg_frame_rate == max_avg_frame_rate:
         return []
 
     return [Filter('fps', [], {'fps': max_avg_frame_rate})]
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def compute_timebase(video):
-    if len(video) == 1:
+def compute_timebase(timeline):
+    if len(timeline) == 1:
         return []
 
     return [Filter('settb', ['AVTB'], {})]
@@ -2194,14 +2345,14 @@ def compute_stabilize(clip, kind, skip_stabilization):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def compute_color(clip, video):
+def compute_color(clip, timeline):
     clip_pxl_fmt = parse_pixel_format(clip.pixel_format)
-    video_pxl_fmt = parse_pixel_format(video.max_pixel_format)
+    video_pxl_fmt = parse_pixel_format(timeline.max_pixel_format)
 
     # Older FFmpeg versions negotiate pixel formats across concat/xfade, but not
     # color matrices. Normalize explicitly when joining differently tagged SDR
     # YUV clips, using the first clip's matrix. Leave unknown and HDR matrices alone.
-    visual_clips = [item for item in video if item.video_bitrate is not None]
+    visual_clips = [item for item in timeline if item.video_bitrate is not None]
     matrices = [getattr(item, 'color_space', None) for item in visual_clips]
     sdr_matrices = {'bt709', 'bt470bg', 'smpte170m', 'smpte240m', 'fcc'}
     if (len(set(matrices)) > 1 and all(matrix in sdr_matrices for matrix in matrices)
@@ -2210,7 +2361,7 @@ def compute_color(clip, video):
         target = matrices[0]
         return [Filter('scale', [], {'in_color_matrix': clip.color_space, 'out_color_matrix': target,
                                     'out_range': 'limited'}),
-                Filter('format', [], {'pix_fmts': video.max_pixel_format}),
+                Filter('format', [], {'pix_fmts': timeline.max_pixel_format}),
                 Filter('setparams', [], {'colorspace': target, 'range': 'limited'})]
 
     if clip_pxl_fmt['family'] == video_pxl_fmt['family']:
@@ -2220,18 +2371,18 @@ def compute_color(clip, video):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def compute_scale(clip, video):
-    if clip.filtered_dims == video.output_dims:
+def compute_scale(clip, timeline):
+    if clip.filtered_dims == timeline.output_dims:
         return []
 
     filters = [Filter('scale', [], {'w': clip.output_dims.width, 'h': clip.output_dims.height,
             'force_original_aspect_ratio': 'decrease'})]
 
-    if clip.output_dims != video.output_dims:
-        x = int( (video.output_dims.width - clip.output_dims.width) / 2 )
-        y = int( (video.output_dims.height - clip.output_dims.height) / 2 )
+    if clip.output_dims != timeline.output_dims:
+        x = int( (timeline.output_dims.width - clip.output_dims.width) / 2 )
+        y = int( (timeline.output_dims.height - clip.output_dims.height) / 2 )
 
-        filters += [Filter('pad', [], {'w': video.output_dims.width, 'h': video.output_dims.height, 'x': x, 'y': y})]
+        filters += [Filter('pad', [], {'w': timeline.output_dims.width, 'h': timeline.output_dims.height, 'x': x, 'y': y})]
 
     return filters
 
@@ -2246,11 +2397,11 @@ def compute_unsharp(clip):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def build_audio_stream_filters(video, clip, kind):
+def build_audio_stream_filters(timeline, clip, kind):
     # Clear out the filters from the prep run
     clip.audio_filters = []
 
-    if kind == 'prep' or video.max_audio_bitrate is None:
+    if kind == 'prep' or timeline.max_audio_bitrate is None:
         return
 
     if clip.audio_bitrate is None:
@@ -2298,22 +2449,22 @@ def build_audio_transition(clip, offset):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def build_av_filters(video, kind, skip_stabilization):
+def build_av_filters(timeline, kind, skip_stabilization):
     # Video clips
-    if video.max_video_bitrate is not None:
-        for clip in video:
-            build_video_stream_filters(video, clip, kind, skip_stabilization)
+    if timeline.max_video_bitrate is not None:
+        for clip in timeline:
+            build_video_stream_filters(timeline, clip, kind, skip_stabilization)
 
     # Audio clips
-    if video.max_audio_bitrate is not None:
-        for clip in video:
-            build_audio_stream_filters(video, clip, kind)
+    if timeline.max_audio_bitrate is not None:
+        for clip in timeline:
+            build_audio_stream_filters(timeline, clip, kind)
 
     # Video and audio cross-fade transitions
     if kind == 'encode':
         offset = 0
 
-        for clip in video:
+        for clip in timeline:
             # Transition starts before the end of the previous clip.
             if offset != 0:
                 offset -= clip.transition_duration
@@ -2323,7 +2474,7 @@ def build_av_filters(video, kind, skip_stabilization):
 
             offset += clip.output_duration
 
-    for clip in video:
+    for clip in timeline:
         dprint(f'Clip {clip.index}:')
         dprint('- Video filters:')
         dprint(pformat(clip.video_filters), prefix='  ')
@@ -2378,12 +2529,12 @@ def unique_input_file(input_file):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def build_prep_command(video, skip_stabilization=False):
-    build_av_filters(video, 'prep', skip_stabilization)
+def build_prep_command(timeline, skip_stabilization=False):
+    build_av_filters(timeline, 'prep', skip_stabilization)
 
     f_outputs = []
 
-    for clip in video:
+    for clip in timeline:
         f_input = ffmpeg.input( unique_input_file(clip.input_file) )
 
         if clip.video_filters != []:
@@ -2418,10 +2569,10 @@ def make_blank_1s_video(color=None, size=None, duration=1, rate=None):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def build_video_encode_command(video):
+def build_video_encode_command(timeline):
     f_previous_video = None
 
-    for clip in video:
+    for clip in timeline:
         clip.encode_video_input = unique_input_file(clip.input_file)
         f_input = ffmpeg.input(clip.encode_video_input)
 
@@ -2442,7 +2593,7 @@ def build_video_encode_command(video):
             f_video = ffmpeg.input(blank_video_filename).video
 
             video_filters = [Filter('setpts', [f'PTS*{clip.output_duration}'], {})] + \
-                    compute_fps(video, clip, video.max_avg_frame_rate) + compute_timebase(video) + clip.video_filters[1:]
+                    compute_fps(timeline, clip, timeline.max_avg_frame_rate) + compute_timebase(timeline) + clip.video_filters[1:]
 
         dprint('    - Video filters:')
         dprint(pformat(video_filters), prefix='      ')
@@ -2465,17 +2616,17 @@ def build_video_encode_command(video):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def build_audio_encode_command(video):
+def build_audio_encode_command(timeline):
     f_previous_audio = None
 
-    for clip in video:
+    for clip in timeline:
         clip.encode_audio_input = unique_input_file(clip.input_file)
         f_input = ffmpeg.input(clip.encode_audio_input)
 
         dprint(f'- Building audio pipeline for clip {clip.index}')
 
         # Audio
-        if video.max_audio_bitrate is None:
+        if timeline.max_audio_bitrate is None:
             continue
 
         if clip.audio_filters == [] or clip.audio_filters[0].name != 'anullsrc':
@@ -2556,7 +2707,7 @@ def file_creation_time_iso8601(filepath, offset=0):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def build_encode_command_with_parameters(video, f_previous_video, f_previous_audio, copy_video=False):
+def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_audio, copy_video=False):
     input_streams = [f for f in (f_previous_video, f_previous_audio) if f is not None]
 
     if not input_streams:
@@ -2565,8 +2716,8 @@ def build_encode_command_with_parameters(video, f_previous_video, f_previous_aud
     named_params = {}
 
     if f_previous_video is not None:
-        if copy_video and video.can_copy_video:
-            clip = video[0]
+        if copy_video and timeline.can_copy_video:
+            clip = timeline[0]
 
             named_params['vcodec'] = 'copy'
             named_params['strict'] = 'unofficial'
@@ -2575,44 +2726,46 @@ def build_encode_command_with_parameters(video, f_previous_video, f_previous_aud
             # up without improving quality. ffmpeg -i original.mov -i encoded.mov -lavfi libvmaf -f null
             # The best I could do was 83. I'm not sure why.
             named_params['vcodec'] = VIDEO_CODEC
-            named_params['pix_fmt'] = video.max_pixel_format
+            named_params['pix_fmt'] = timeline.max_pixel_format
             named_params['crf'] = CRF
 
             # Ensure we don't "over-quality" videos with the -crf 20 above, ballooning the file size needlessly.
-            named_params['maxrate'] = video.max_video_bitrate
-            named_params['bufsize'] = 2*video.max_video_bitrate
+            named_params['maxrate'] = timeline.max_video_bitrate
+            named_params['bufsize'] = 2*timeline.max_video_bitrate
 
             # Needed for thumbnails to work on Mac
-            named_params['tag:v'] = 'hvc1'
+            if timeline.output_container.hvc1_tag:
+                named_params['tag:v'] = 'hvc1'
 
             # Helps prevent failures with some malformed input videos
             named_params['max_muxing_queue_size'] = 1024
 
     if f_previous_audio is not None:
-        if video.can_copy_audio:
+        if timeline.can_copy_audio:
             named_params['acodec'] = 'copy'
         else:
-            named_params['acodec'] = AUDIO_CODEC
-            named_params['audio_bitrate'] = AUDIO_BITRATE
+            container = timeline.output_container
+            require_encoder(container.audio_encoder, container.extension)
+            named_params['acodec'] = container.audio_encoder
+            if container.audio_bitrate is not None:
+                named_params['audio_bitrate'] = container.audio_bitrate
 
-    # .m4v can contain HEVC in an MP4 container, but FFmpeg's extension guessing
-    # selects the legacy iPod muxer, which rejects HEVC. Override only that case.
-    if os.path.splitext(video.output_file)[1].lower() == '.m4v':
-        named_params['format'] = 'mp4'
+    if timeline.output_container.ffmpeg_format is not None:
+        named_params['format'] = timeline.output_container.ffmpeg_format
 
-    return ffmpeg.output(*input_streams, video.output_file, **named_params)
+    return ffmpeg.output(*input_streams, timeline.output_file, **named_params)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def build_encode_command(video):
-    build_av_filters(video, 'encode', skip_stabilization=False)
+def build_encode_command(timeline):
+    build_av_filters(timeline, 'encode', skip_stabilization=False)
 
     dprint('Using ffmpeg-python to build the ffmpeg encode command line')
 
-    f_previous_video = build_video_encode_command(video) if video.max_video_bitrate is not None else None
-    f_previous_audio = build_audio_encode_command(video)
+    f_previous_video = build_video_encode_command(timeline) if timeline.max_video_bitrate is not None else None
+    f_previous_audio = build_audio_encode_command(timeline)
 
-    return build_encode_command_with_parameters(video, f_previous_video, f_previous_audio)
+    return build_encode_command_with_parameters(timeline, f_previous_video, f_previous_audio)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2629,16 +2782,16 @@ def add_output_metadata_options(command, output_file, metadata):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def compile_output_command(f_output, video, overwrite_output=False):
+def compile_output_command(f_output, timeline, overwrite_output=False):
     command = ffmpeg.compile(f_output, overwrite_output=overwrite_output)
-    return add_output_metadata_options(command, video.output_file, video.output_metadata)
+    return add_output_metadata_options(command, timeline.output_file, timeline.output_metadata)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def build_copy_command(video):
-    assert(video.can_copy_video)
+def build_copy_command(timeline):
+    assert(timeline.can_copy_video)
 
-    clip = video[0]
+    clip = timeline[0]
 
     # Ignore the transpose filter. We'll handle it in metadata instead with the -display_rotation argument to the run
     # command
@@ -2655,9 +2808,9 @@ def build_copy_command(video):
     assert(all(video_filter.name == 'transpose' for video_filter in clip.video_filters))
 
     # Allow re-encoding of the audio, since it's fast
-    f_previous_audio = build_audio_encode_command(video)
+    f_previous_audio = build_audio_encode_command(timeline)
 
-    return build_encode_command_with_parameters(video, f_input.video, f_previous_audio, True)
+    return build_encode_command_with_parameters(timeline, f_input.video, f_previous_audio, True)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2711,25 +2864,25 @@ class SourcePacketTally:
     Checksums are ignored; packet records are consumed immediately, never kept in logs.
     """
 
-    def __init__(self, video, command):
-        self.video = video
+    def __init__(self, timeline, command):
+        self.timeline = timeline
         self.command = list(command)
         self.readers = {}
         self.writers = []
         self.timebases = {}
-        self.sizes = [0] * len(video)
+        self.sizes = [0] * len(timeline)
         self.invalid = set()
         self.expected_streams = {}
         self.seen_streams = {}
-        self.intervals = [(FractionBase(str(clip.start)), FractionBase(str(clip.end))) for clip in video]
+        self.intervals = [(FractionBase(str(clip.start)), FractionBase(str(clip.end))) for clip in timeline]
         # Source bytes per whole second of source time, and the latest source time seen, for live size estimates
-        self.bytes_by_second = [{} for _ in video]
-        self.latest_time = [None] * len(video)
+        self.bytes_by_second = [{} for _ in timeline]
+        self.latest_time = [None] * len(timeline)
 
         try:
             inputs = [command[i + 1] for i, arg in enumerate(command[:-1]) if arg == '-i']
 
-            for index, clip in enumerate(video):
+            for index, clip in enumerate(timeline):
                 clip.source_packet_size = None
                 streams = []
                 if clip.input_dims is not None and not (clip.video_filters and clip.video_filters[0].name == 'color'):
@@ -2809,7 +2962,7 @@ class SourcePacketTally:
         return float(total)
 
     def finish(self):
-        for index, clip in enumerate(self.video):
+        for index, clip in enumerate(self.timeline):
             complete = len(self.seen_streams.get(index, ())) == self.expected_streams.get(index, 0)
             clip.source_packet_size = round(self.sizes[index]) if complete and index not in self.invalid else None
 
@@ -2997,18 +3150,18 @@ class OutputSizeEstimator:
     # this far behind the latest counted packet so that every packet before the comparison point has been counted.
     TALLY_MARGIN_SECONDS = 1
 
-    def __init__(self, video, packet_tally):
+    def __init__(self, timeline, packet_tally):
         self.tally = packet_tally
         self.output_history = []
         self.samples = []
         self.estimate = None
 
-        clip = video[0]
-        self.window = max(self.MIN_ENCODED_SECONDS, self.WINDOW_FRACTION * video.output_duration)
+        clip = timeline[0]
+        self.window = max(self.MIN_ENCODED_SECONDS, self.WINDOW_FRACTION * timeline.output_duration)
 
         # Short videos encode quickly anyway, and the minimum would cover most of them.
-        self.enabled = len(video) == 1 and not clip.reverse and 0 in packet_tally.expected_streams and \
-            self.MIN_ENCODED_SECONDS <= video.output_duration / 2
+        self.enabled = len(timeline) == 1 and not clip.reverse and 0 in packet_tally.expected_streams and \
+            self.MIN_ENCODED_SECONDS <= timeline.output_duration / 2
 
         if not self.enabled:
             return
@@ -3154,19 +3307,19 @@ def run_ffmpeg_with_progress(command, description, output_file, target_seconds, 
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def prepare(video):
+def prepare(timeline):
     # Audio-only inputs have no video filters to prepare and no dimensions to calculate.
-    if video.max_video_bitrate is None:
+    if timeline.max_video_bitrate is None:
         return
 
-    for clip in video:
+    for clip in timeline:
         if not clip.stabilize:
             continue
 
         # vidstabtransform's smoothing radius covers 2*smoothing+1 frames.
         # This is a quality warning, not a hard minimum imposed by libvidstab.
         # A single clip keeps its frames after speedup; multiple clips are resampled.
-        analysis_fps = (clip.avg_frame_rate * clip.speedup if len(video) == 1 else video.max_avg_frame_rate)
+        analysis_fps = (clip.avg_frame_rate * clip.speedup if len(timeline) == 1 else timeline.max_avg_frame_rate)
         smoothing_frames = 1 if clip.tripod is not None else 2 * clip.smoothing + 1
         recommended_frames = max(2, smoothing_frames)
         recommended_duration = recommended_frames / analysis_fps
@@ -3178,17 +3331,17 @@ def prepare(video):
                 f'{float(analysis_fps):.2f} fps) are recommended. '
                 'Stabilization may be ineffective. Consider using a longer clip.')
 
-    f_outputs = build_prep_command(video)
+    f_outputs = build_prep_command(timeline)
     command = ffmpeg.compile(f_outputs)
 
     dprint_command('Preparation command', command)
 
-    longest_duration_stabilization = max([0] + [clip.output_duration for clip in video if clip.stabilize])
+    longest_duration_stabilization = max([0] + [clip.output_duration for clip in timeline if clip.stabilize])
 
     # In debug mode, run without stabilization, since it's so slow
     if _debug and longest_duration_stabilization > 0:
         dprint(f'<Skipping long-running stabilization analysis for debug mode.>')
-        f_outputs = build_prep_command(video, skip_stabilization=True)
+        f_outputs = build_prep_command(timeline, skip_stabilization=True)
         command = ffmpeg.compile(f_outputs)
 
         dprint_command('Running this preparation command', command)
@@ -3200,7 +3353,7 @@ def prepare(video):
         # Run quickly and quietly
         ffmpeg_stdout, ffmpeg_stderr = run_ffmpeg(command, None)
 
-        for clip in video:
+        for clip in timeline:
             if clip.stabilize:
                 cprint(f"Motion detection data saved to {clip.transforms_file}")
 
@@ -3219,82 +3372,83 @@ def prepare(video):
             assert(current_resolution is not None)
 
             clip_index = int(m.group(1))
-            video[clip_index].filtered_dims = current_resolution
+            timeline[clip_index].filtered_dims = current_resolution
             current_resolution = None
 
     dprint('Extracted dimensions from ffmpeg, after applying filters')
 
-    for clip in video:
+    for clip in timeline:
         if not hasattr(clip, 'filtered_dims'):
             clip.filtered_dims = None
 
         dprint(f'- Clip {clip.index} has filtered dimensions of {clip.filtered_dims} '
             f'aspect ratio {clip.filtered_dims.aspect_ratio if clip.filtered_dims else None}')
 
-    compute_output_dimensions(video)
+    compute_output_dimensions(timeline)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def encode_video(video):
-    f_output = build_encode_command(video)
+def encode_timeline(timeline):
+    f_output = build_encode_command(timeline)
 
-    dprint_command('Encode command', compile_output_command(f_output, video))
+    dprint_command('Encode command', compile_output_command(f_output, timeline))
 
     if _debug:
         dprint('<Skipping ffmpeg encoding command>')
         return
 
-    command = compile_output_command(f_output, video, overwrite_output=True)
+    command = compile_output_command(f_output, timeline, overwrite_output=True)
 
-    tally = SourcePacketTally(video, command)
+    tally = SourcePacketTally(timeline, command)
 
     try:
-        run_ffmpeg_with_progress(tally.command, 'Running ffmpeg to encode video...',
-            video.output_file, video.output_duration, True, packet_tally=tally,
-            size_estimator=OutputSizeEstimator(video, tally))
+        kind = 'audio' if timeline.audio_only_output else 'video'
+        run_ffmpeg_with_progress(tally.command, f'Running ffmpeg to encode {kind}...',
+            timeline.output_file, timeline.output_duration, True, packet_tally=tally,
+            size_estimator=OutputSizeEstimator(timeline, tally))
         tally.finish()
     finally:
         tally.close()
 
-    os.utime(video.output_file,
-        (os.path.getatime(video[0].input_file), parse_to_dtu(video.output_creation_time).timestamp()))
+    os.utime(timeline.output_file,
+        (os.path.getatime(timeline[0].input_file), parse_to_dtu(timeline.output_creation_time).timestamp()))
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def copy_video(video):
+def copy_video(timeline):
     if _debug:
         return False
 
-    if not video.can_copy_video:
-        if video.max_video_bitrate is not None and not video.output_container_supports_video_codec:
-            cprint(f'[violet]Keeping the encoded file, since {video[0].video_codec} video can\'t be copied into a '
-                f'{video.output_extension} file[/]')
+    if not timeline.can_copy_video:
+        if timeline.max_video_bitrate is not None and not timeline.output_container_supports_video_codec:
+            cprint(f'[violet]Keeping the encoded file, since {timeline[0].video_codec} video can\'t be copied into a '
+                f'{timeline.output_extension} file[/]')
         return True
 
-    clip = video[0]
+    clip = timeline[0]
 
     # Literally copy the file if there are no changes.
     if clip.video_filters == [] and clip.audio_filters == [] and \
-            os.path.splitext(clip.input_file)[1].lower() == os.path.splitext(video.output_file)[1].lower():
+            os.path.splitext(clip.input_file)[1].lower() == os.path.splitext(timeline.output_file)[1].lower():
         cprint(f"[violet]Deleting the encoded file and copying the video (since there were no changes other than "
             "re-encoding) to avoid quality loss")
 
-        os.remove(video.output_file)
+        os.remove(timeline.output_file)
 
-        shutil.copy2(clip.input_file, video.output_file)
+        shutil.copy2(clip.input_file, timeline.output_file)
         return False
 
     # Write the copy beside the encoded file, and only replace the encoded file once the copy succeeds. That way a copy
     # failure still leaves the user with a usable (if larger) output.
-    encoded_file = video.output_file
+    encoded_file = timeline.output_file
     copied_file = _temporary_files.create(encoded_file, directory=os.path.dirname(encoded_file))
 
-    video._output_file = copied_file
+    timeline._output_file = copied_file
     try:
-        f_output = build_copy_command(video)
-        command = compile_output_command(f_output, video, overwrite_output=True)
+        f_output = build_copy_command(timeline)
+        command = compile_output_command(f_output, timeline, overwrite_output=True)
     finally:
-        video._output_file = encoded_file
+        timeline._output_file = encoded_file
 
     dprint_command('Copy command', command)
 
@@ -3313,7 +3467,7 @@ def copy_video(video):
     os.replace(copied_file, encoded_file)
 
     os.utime(encoded_file,
-        (os.path.getatime(video[0].input_file), parse_to_dtu(video.output_creation_time).timestamp()))
+        (os.path.getatime(timeline[0].input_file), parse_to_dtu(timeline.output_creation_time).timestamp()))
 
     return True
 
@@ -3321,17 +3475,17 @@ def copy_video(video):
 
 # I'm declaring that no video will have unnecessary black bars. If all the videos are portrait, but the specified width
 # is more than the height, flip them (and vice versa).
-def adjust_video_orientation(video):
+def adjust_video_orientation(timeline):
     # Relative dimensions describe independent scale factors; they are not an orientation hint that should be swapped to
     # match the inputs.
-    if not video.dimensions_limit.is_orientation_hint:
+    if not timeline.dimensions_limit.is_orientation_hint:
         return
 
     clip_aspect_ratios = {}
 
     clip_aspect_ratios = { '>1': 0, '<1': 0, '=1': 0 }
 
-    for clip in video:
+    for clip in timeline:
         if clip.filtered_dims is None:
             continue
 
@@ -3342,29 +3496,29 @@ def adjust_video_orientation(video):
         if clip.filtered_dims.aspect_ratio == 1:
             clip_aspect_ratios['=1'] += 1
 
-    if video.dimensions_limit.width > video.dimensions_limit.height and clip_aspect_ratios['>1'] == 0 and \
+    if timeline.dimensions_limit.width > timeline.dimensions_limit.height and clip_aspect_ratios['>1'] == 0 and \
             clip_aspect_ratios['<1'] > 0:
-        cprint(f'[yellow1]WARNING[/]: You specified a landscape width and height of {video.dimensions_limit}, '
+        cprint(f'[yellow1]WARNING[/]: You specified a landscape width and height of {timeline.dimensions_limit}, '
             'but none of the videos are landscape. Swapping the height and width.')
-        video.dimensions_limit = video.dimensions_limit.swap()
+        timeline.dimensions_limit = timeline.dimensions_limit.swap()
 
-    if video.dimensions_limit.width < video.dimensions_limit.height and clip_aspect_ratios['<1'] == 0 and \
+    if timeline.dimensions_limit.width < timeline.dimensions_limit.height and clip_aspect_ratios['<1'] == 0 and \
             clip_aspect_ratios['>1'] > 0:
-        cprint(f'[yellow1]WARNING[/]: You specified a portrait width and height of {video.dimensions_limit}, '
+        cprint(f'[yellow1]WARNING[/]: You specified a portrait width and height of {timeline.dimensions_limit}, '
             'but none of the videos are portrait. Swapping the height and width.')
-        video.dimensions_limit = video.dimensions_limit.swap()
+        timeline.dimensions_limit = timeline.dimensions_limit.swap()
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def compute_reduced_clip_dimensions(video):
+def compute_reduced_clip_dimensions(timeline):
     clip_dims = []
 
-    for clip in video:
+    for clip in timeline:
         if clip.filtered_dims is None:
             continue
 
         old_dims = clip.filtered_dims
-        new_dims = video.dimensions_limit.reduce(old_dims)
+        new_dims = timeline.dimensions_limit.reduce(old_dims)
         clip_dims += [ new_dims ]
 
         if new_dims == old_dims:
@@ -3376,18 +3530,18 @@ def compute_reduced_clip_dimensions(video):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def compute_output_clip_dimensions(video):
-    for clip in video:
+def compute_output_clip_dimensions(timeline):
+    for clip in timeline:
         if clip.filtered_dims is None:
             continue
 
         old_dims = clip.filtered_dims
 
-        if clip.filtered_dims.aspect_ratio > video.output_dims.aspect_ratio:
-            width = video.output_dims.width
+        if clip.filtered_dims.aspect_ratio > timeline.output_dims.aspect_ratio:
+            width = timeline.output_dims.width
             height = int(width * clip.filtered_dims.height / clip.filtered_dims.width)
         else:
-            height = video.output_dims.height
+            height = timeline.output_dims.height
             width = int(height * clip.filtered_dims.width / clip.filtered_dims.height)
 
         # Ensure the values are even for the encoder
@@ -3405,10 +3559,10 @@ def compute_output_clip_dimensions(video):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def compute_final_dimensions(video):
+def compute_final_dimensions(timeline):
     dprint('Simulating height and width restrictions')
 
-    clip_dims = compute_reduced_clip_dimensions(video)
+    clip_dims = compute_reduced_clip_dimensions(timeline)
 
     max_width = max( [d.width for d in clip_dims] )
     max_height = max( [d.height for d in clip_dims] )
@@ -3420,21 +3574,21 @@ def compute_final_dimensions(video):
     max_width -= max_width % 2
     max_height -= max_height % 2
 
-    video.output_dims = video.dimensions_limit.resolve(max_width, max_height)
-    dprint(f'Maximum output dimensions: {video.output_dims} (based on {video.dimensions_limit})')
+    timeline.output_dims = timeline.dimensions_limit.resolve(max_width, max_height)
+    dprint(f'Maximum output dimensions: {timeline.output_dims} (based on {timeline.dimensions_limit})')
 
     # Now set the output dimensions
-    compute_output_clip_dimensions(video)
+    compute_output_clip_dimensions(timeline)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
 # Munge the final dimensions of the clips to all match, so that transitions will work. Honor the size limitations
 # specified in the global arguments, while also invert height and width when it's obvious that the user meant the other
 # way around.
-def compute_output_dimensions(video):
-    adjust_video_orientation(video)
+def compute_output_dimensions(timeline):
+    adjust_video_orientation(timeline)
 
-    compute_final_dimensions(video)
+    compute_final_dimensions(timeline)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3449,8 +3603,8 @@ def check_external_programs():
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def check_stabilization_support(video):
-    if not any(clip.stabilize for clip in video):
+def check_stabilization_support(timeline):
+    if not any(clip.stabilize for clip in timeline):
         return
 
     try:
@@ -3479,22 +3633,23 @@ def main():
     if not any(option in sys.argv for option in ('--help', '--version')):
         check_external_programs()
 
-    video = parse_arguments()
-    check_stabilization_support(video)
+    timeline = parse_arguments()
+    check_stabilization_support(timeline)
 
-    prepare(video)
+    prepare(timeline)
 
-    if video.max_video_bitrate is None:
-        cprint(f'[violet]Audio will be {in_hms(video.output_duration)}')
+    if timeline.max_video_bitrate is None:
+        cprint(f'[violet]Audio will be {in_hms(timeline.output_duration)}')
     else:
-        cprint(f'[violet]Video will be {video.output_dims}, {in_hms(video.output_duration)}')
+        cprint(f'[violet]Video will be {timeline.output_dims}, {in_hms(timeline.output_duration)}')
 
-    encode_video(video)
+    encode_timeline(timeline)
 
-    cprint(f"[violet]Video encoded to {video.output_file}[/]")
+    kind = 'Audio' if timeline.audio_only_output else 'Video'
+    cprint(f"[violet]{kind} encoded to {timeline.output_file}[/]")
 
-    if encoded_file_not_much_smaller(video):
-        copy_video(video)
+    if encoded_file_not_much_smaller(timeline):
+        copy_video(timeline)
 
 #-----------------------------------------------------------------------------------------------------------------------
 

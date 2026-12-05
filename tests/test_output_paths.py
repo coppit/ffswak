@@ -58,13 +58,13 @@ def test_name_collision_retries_and_resolution_stays_fixed(app, tmp_path, monkey
     (tmp_path / 'movie-123.mp4').write_bytes(b'also existing')
     draws = iter([0x123, 0xabc])
     monkeypatch.setattr(app.random, 'randrange', lambda _: next(draws))
-    video = app.Video(str(tmp_path), str(requested) if explicit else None, app.Dimensions(320, 240), 24)
-    video.append(SimpleNamespace(input_file='movie.mov', video_bitrate=500000, audio_bitrate=None))
-    video.clips_adjusted = True
+    timeline = app.Timeline(str(tmp_path), str(requested) if explicit else None, app.Dimensions(320, 240), 24)
+    timeline.append(SimpleNamespace(input_file='movie.mov', video_bitrate=500000, audio_bitrate=None))
+    timeline.clips_adjusted = True
     resolved = tmp_path / 'movie-abc.mp4'
-    assert video.output_file == str(resolved)
+    assert timeline.output_file == str(resolved)
     resolved.write_bytes(b'encoded output')
-    assert video.output_file == str(resolved)
+    assert timeline.output_file == str(resolved)
     assert requested.read_bytes() == b'existing'
     assert (tmp_path / 'movie-123.mp4').read_bytes() == b'also existing'
 
@@ -83,7 +83,7 @@ def test_copy_fallback_keeps_resolved_destination_and_container(media, extension
     basename_collision.write_bytes(b'unrelated file with input basename')
     driver = (
         'import sys; sys.path.insert(0, sys.argv.pop(1)); import ffswak; '
-        'ffswak.encoded_file_not_much_smaller = lambda video: True; ffswak.main()'
+        'ffswak.encoded_file_not_much_smaller = lambda timeline: True; ffswak.main()'
     )
     run([sys.executable, '-c', driver, ROOT, '-o', requested, source], cwd=media.directory)
     assert requested.read_bytes() == b'existing requested file'
@@ -119,10 +119,10 @@ def test_output_directory_and_filename_resolution(app, tmp_path, monkeypatch, ca
     if collision:
         expected.parent.mkdir(parents=True, exist_ok=True)
         expected.write_bytes(b'keep existing output')
-    video = app.Video(output_dir, requested, app.Dimensions(320, 240), 24)
-    video.append(SimpleNamespace(input_file='source.mov', video_bitrate=500000, audio_bitrate=None))
-    video.clips_adjusted = True
-    output = Path(video.output_file)
+    timeline = app.Timeline(output_dir, requested, app.Dimensions(320, 240), 24)
+    timeline.append(SimpleNamespace(input_file='source.mov', video_bitrate=500000, audio_bitrate=None))
+    timeline.clips_adjusted = True
+    output = Path(timeline.output_file)
     if collision:
         assert expected.read_bytes() == b'keep existing output'
         assert output.parent == expected.parent
@@ -139,10 +139,10 @@ def test_default_output_directory_only_applies_to_generated_names(app, tmp_path,
     monkeypatch.setattr(app, 'DEFAULT_OUTPUT_DIR', str(default))
     monkeypatch.chdir(tmp_path)
     for requested, expected in [(None, default / 'movie.mp4'), ('nested/file.mp4', tmp_path / 'nested/file.mp4')]:
-        video = app.Video(None, requested, app.Dimensions(320, 240), 24)
-        video.append(SimpleNamespace(input_file='movie.mov', video_bitrate=500000, audio_bitrate=None))
-        video.clips_adjusted = True
-        assert video.output_file == str(expected)
+        timeline = app.Timeline(None, requested, app.Dimensions(320, 240), 24)
+        timeline.append(SimpleNamespace(input_file='movie.mov', video_bitrate=500000, audio_bitrate=None))
+        timeline.clips_adjusted = True
+        assert timeline.output_file == str(expected)
 
 
 def test_output_directory_must_not_be_a_regular_file(app, tmp_path, monkeypatch):
@@ -150,12 +150,12 @@ def test_output_directory_must_not_be_a_regular_file(app, tmp_path, monkeypatch)
     not_a_directory.write_text('not a directory')
     messages = []
     monkeypatch.setattr(app, 'cprint', lambda message: messages.append(message))
-    video = app.Video(str(not_a_directory), None, app.Dimensions(320, 240), 24)
-    video.append(SimpleNamespace(input_file='source.mov', video_bitrate=500000, audio_bitrate=None))
-    video.clips_adjusted = True
+    timeline = app.Timeline(str(not_a_directory), None, app.Dimensions(320, 240), 24)
+    timeline.append(SimpleNamespace(input_file='source.mov', video_bitrate=500000, audio_bitrate=None))
+    timeline.clips_adjusted = True
 
     with pytest.raises(SystemExit) as error:
-        video.output_file
+        timeline.output_file
 
     assert error.value.code == 1
     assert 'not a directory' in ' '.join(messages)
@@ -174,3 +174,25 @@ def test_m4v_output_supports_hevc(media, extension):
     frames = media.decode(output)
     assert frames.shape == (48, 120, 160, 3)
     assert_color(frames[:, 8:-8, 8:-8], COLORS[0])
+
+
+def test_extension_alone_uses_the_default_output_directory(app, tmp_path, monkeypatch):
+    default = tmp_path / 'default'
+    monkeypatch.setattr(app, 'DEFAULT_OUTPUT_DIR', str(default))
+    monkeypatch.chdir(tmp_path)
+    timeline = app.Timeline(None, 'MKV', app.Dimensions(320, 240), 24)
+    timeline.append(SimpleNamespace(input_file='movie.mov', video_bitrate=500000, audio_bitrate=None))
+    timeline.clips_adjusted = True
+    assert timeline.output_file == str(default / 'movie.mkv')
+
+
+def test_audio_only_output_is_requested_or_implied_by_the_inputs(app, tmp_path):
+    timeline = app.Timeline(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline.append(SimpleNamespace(input_file='song.m4a', video_bitrate=None, audio_bitrate=128000))
+    # Only -o decides whether later inputs' video is dropped, so an audio-only first input must not drop it.
+    assert (timeline.audio_only_requested, timeline.audio_only_output, timeline.output_extension) == (False, True, '.m4a')
+    timeline.append(SimpleNamespace(input_file='movie.mov', video_bitrate=500000, audio_bitrate=128000))
+    assert (timeline.audio_only_requested, timeline.audio_only_output, timeline.output_extension) == (False, False, '.mp4')
+
+    timeline = app.Timeline(str(tmp_path), 'output.mp3', app.Dimensions(320, 240), 24)
+    assert (timeline.audio_only_requested, timeline.audio_only_output, timeline.output_extension) == (True, True, '.mp3')

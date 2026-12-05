@@ -73,9 +73,9 @@ def test_pixel_format_selection_uses_configured_encoder(app, monkeypatch):
     monkeypatch.setattr(app, 'VIDEO_CODEC', 'prores_ks')
     monkeypatch.setattr(app, 'encoder_pixel_formats', lambda command, encoder:
         ('yuv422p10le', 'yuva444p10le') if encoder == 'prores_ks' else ('yuv420p',))
-    video = app.Video('/tmp', None, app.Dimensions(320, 240), 24)
-    video.append(SimpleNamespace(video_bitrate=500000, pixel_format='yuv420p'))
-    assert video.max_pixel_format == 'yuv422p10le'
+    timeline = app.Timeline('/tmp', None, app.Dimensions(320, 240), 24)
+    timeline.append(SimpleNamespace(video_bitrate=500000, pixel_format='yuv420p'))
+    assert timeline.max_pixel_format == 'yuv422p10le'
 
 
 def clip(app):
@@ -112,11 +112,11 @@ def test_invalid_probe_metadata_reports_field_instead_of_traceback(app, monkeypa
 
 def test_audio_copy_decision_uses_its_own_video(app, monkeypatch):
     # cd34ef0 used the global video rather than self. Two different videos catch that.
-    own = app.Video('/tmp', None, app.Dimensions(320, 240), 24)
+    own = app.Timeline('/tmp', None, app.Dimensions(320, 240), 24)
     own.append(SimpleNamespace(video_bitrate=None, audio_bitrate=128000, audio_codec='aac', audio_filters=[]))
-    other = app.Video('/tmp', None, app.Dimensions(320, 240), 24)
+    other = app.Timeline('/tmp', None, app.Dimensions(320, 240), 24)
     other.append(SimpleNamespace(video_bitrate=None, audio_bitrate=300000, audio_codec='aac', audio_filters=[]))
-    monkeypatch.setattr(app, 'video', other, raising=False)
+    monkeypatch.setattr(app, 'timeline', other, raising=False)
     assert own.can_copy_audio
     assert not other.can_copy_audio
     own[0].audio_filters = [('volume', [0.5], {})]
@@ -124,18 +124,18 @@ def test_audio_copy_decision_uses_its_own_video(app, monkeypatch):
 
 
 def test_audio_copy_requires_a_codec_supported_by_the_output_container(app):
-    video = app.Video('/tmp', 'output.m4a', app.Dimensions(320, 240), 24)
-    video.append(SimpleNamespace(video_bitrate=None, audio_bitrate=64000, audio_codec='vorbis', audio_filters=[]))
-    assert not video.can_copy_audio
+    timeline = app.Timeline('/tmp', 'output.m4a', app.Dimensions(320, 240), 24)
+    timeline.append(SimpleNamespace(video_bitrate=None, audio_bitrate=64000, audio_codec='vorbis', audio_filters=[]))
+    assert not timeline.can_copy_audio
 
-    video._requested_output_file = 'output.mka'
-    video[0].video_bitrate = 500000
-    assert video.can_copy_audio
+    timeline._requested_output_file = 'output.mkv'
+    timeline[0].video_bitrate = 500000
+    assert timeline.can_copy_audio
 
 
 def test_output_metadata_keeps_agreed_values_and_uses_each_clip_start_for_creation_time(app, monkeypatch):
-    video = app.Video('/tmp', 'output.mp4', app.Dimensions(320, 240), 24)
-    video.extend([
+    timeline = app.Timeline('/tmp', 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline.extend([
         SimpleNamespace(input_file='first.mov', start=10, source_metadata={
             'creation_time': '2024-01-02T03:04:05.000000Z', 'title': 'Shared title',
             'location': '+40.0-074.0/', 'comment': 'First'}),
@@ -146,8 +146,8 @@ def test_output_metadata_keeps_agreed_values_and_uses_each_clip_start_for_creati
     messages = []
     monkeypatch.setattr(app, 'cprint', lambda message: messages.append(message))
 
-    assert video.output_creation_time == '2023-01-02T03:04:25.000000Z'
-    assert video.output_metadata == {
+    assert timeline.output_creation_time == '2023-01-02T03:04:25.000000Z'
+    assert timeline.output_metadata == {
         'title': 'Shared title',
         'location': '+40.0-074.0/',
         'creation_time': '2023-01-02T03:04:25.000000Z',
@@ -156,23 +156,23 @@ def test_output_metadata_keeps_agreed_values_and_uses_each_clip_start_for_creati
 
 
 def test_output_metadata_treats_missing_values_as_dont_care(app):
-    video = app.Video('/tmp', 'output.mp4', app.Dimensions(320, 240), 24)
-    video.extend([
+    timeline = app.Timeline('/tmp', 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline.extend([
         SimpleNamespace(input_file='first.mov', start=0, source_metadata={
             'creation_time': '2024-01-02T03:04:05.000000Z', 'artist': 'A. Artist'}),
         SimpleNamespace(input_file='second.mov', start=0,
                         source_metadata={'creation_time': '2024-01-02T03:04:05.000000Z'}),
     ])
 
-    assert video.output_metadata['artist'] == 'A. Artist'
+    assert timeline.output_metadata['artist'] == 'A. Artist'
 
 
 def test_compiled_output_command_repeats_each_metadata_option(app):
-    video = SimpleNamespace(output_file='output.mp4', output_metadata={'title': 'A title', 'artist': 'An artist'})
-    output = app.ffmpeg.output(app.ffmpeg.input('input.mp4').video, video.output_file)
+    timeline = SimpleNamespace(output_file='output.mp4', output_metadata={'title': 'A title', 'artist': 'An artist'})
+    output = app.ffmpeg.output(app.ffmpeg.input('input.mp4').video, timeline.output_file)
 
-    command = app.compile_output_command(output, video)
-    output_index = command.index(video.output_file)
+    command = app.compile_output_command(output, timeline)
+    output_index = command.index(timeline.output_file)
     assert command[output_index-4:output_index] == [
         '-metadata:g', 'title=A title', '-metadata:g', 'artist=An artist']
 
@@ -255,7 +255,7 @@ def test_temporary_file_owner_removes_paths_it_created(app):
 
 def test_compute_fps_uses_the_supplied_video_not_module_state(app, monkeypatch):
     clip = SimpleNamespace(avg_frame_rate=24)
-    monkeypatch.setattr(app, 'video', [object(), object()], raising=False)
+    monkeypatch.setattr(app, 'timeline', [object(), object()], raising=False)
     assert app.compute_fps([clip], clip, 24) == []
     filters = app.compute_fps([clip, object()], clip, 24)
     assert filters == [('fps', [], {'fps': 24})]
@@ -505,30 +505,30 @@ def test_version_falls_back_to_source_metadata(app, monkeypatch):
 
 
 def test_video_copy_requires_a_codec_supported_by_the_output_container(app):
-    video = app.Video('/tmp', 'output.mp4', app.Dimensions(320, 240), 24)
-    video.append(SimpleNamespace(video_bitrate=500000, audio_bitrate=None, video_codec='wmv2', video_filters=[],
+    timeline = app.Timeline('/tmp', 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline.append(SimpleNamespace(video_bitrate=500000, audio_bitrate=None, video_codec='wmv2', video_filters=[],
         audio_filters=[]))
-    assert not video.can_copy_video
+    assert not timeline.can_copy_video
 
-    video[0].video_codec = 'h264'
-    assert video.can_copy_video
+    timeline[0].video_codec = 'h264'
+    assert timeline.can_copy_video
 
-    video[0].video_codec = 'wmv2'
-    video._requested_output_file = 'output.mkv'
-    assert video.can_copy_video
+    timeline[0].video_codec = 'wmv2'
+    timeline._requested_output_file = 'output.mkv'
+    assert timeline.can_copy_video
 
 
 def test_incompatible_video_codec_keeps_the_encoded_file(app, monkeypatch, tmp_path):
     encoded = tmp_path / 'output.mp4'
     encoded.write_bytes(b'encoded')
-    video = app.Video(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
-    video.append(SimpleNamespace(video_bitrate=500000, audio_bitrate=None, video_codec='wmv2', video_filters=[],
+    timeline = app.Timeline(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline.append(SimpleNamespace(video_bitrate=500000, audio_bitrate=None, video_codec='wmv2', video_filters=[],
         audio_filters=[], input_file=str(tmp_path / 'input.wmv')))
-    video._output_file = str(encoded)
+    timeline._output_file = str(encoded)
     messages = []
     monkeypatch.setattr(app, 'cprint', lambda message: messages.append(message))
     monkeypatch.setattr(app, 'run_ffmpeg', lambda *args, **kwargs: pytest.fail('ffmpeg should not run'))
-    app.copy_video(video)
+    app.copy_video(timeline)
     assert encoded.read_bytes() == b'encoded'
     assert "wmv2 video can't be copied" in ' '.join(messages)
 
@@ -536,10 +536,10 @@ def test_incompatible_video_codec_keeps_the_encoded_file(app, monkeypatch, tmp_p
 def test_failed_video_copy_keeps_the_encoded_file(app, monkeypatch, tmp_path):
     encoded = tmp_path / 'output.mp4'
     encoded.write_bytes(b'encoded')
-    video = app.Video(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
-    video.append(SimpleNamespace(video_bitrate=500000, audio_bitrate=None, video_codec='h264', video_filters=[],
+    timeline = app.Timeline(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline.append(SimpleNamespace(video_bitrate=500000, audio_bitrate=None, video_codec='h264', video_filters=[],
         audio_filters=[], input_file=str(tmp_path / 'input.mov')))
-    video._output_file = str(encoded)
+    timeline._output_file = str(encoded)
     copy_targets = []
 
     def failing_ffmpeg(command, output_file, *args, **kwargs):
@@ -550,10 +550,10 @@ def test_failed_video_copy_keeps_the_encoded_file(app, monkeypatch, tmp_path):
         raise SystemExit(1)
 
     monkeypatch.setattr(app, 'cprint', lambda message: None)
-    monkeypatch.setattr(app, 'build_copy_command', lambda video: video.output_file)
-    monkeypatch.setattr(app, 'compile_output_command', lambda f_output, video, **kwargs: ['ffmpeg', f_output])
+    monkeypatch.setattr(app, 'build_copy_command', lambda timeline: timeline.output_file)
+    monkeypatch.setattr(app, 'compile_output_command', lambda f_output, timeline, **kwargs: ['ffmpeg', f_output])
     monkeypatch.setattr(app, 'run_ffmpeg', failing_ffmpeg)
-    app.copy_video(video)
+    app.copy_video(timeline)
     assert encoded.read_bytes() == b'encoded'
     assert copy_targets and copy_targets[0] != str(encoded)
     assert sorted(path.name for path in tmp_path.iterdir()) == ['output.mp4']
@@ -579,11 +579,11 @@ def test_packet_tally_reports_source_bytes_before_a_time(app):
 def _estimator_video(app, tmp_path, duration=100):
     source = tmp_path / 'input.mp4'
     source.write_bytes(b'x' * 1000)
-    video = app.Video(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
-    video.append(SimpleNamespace(input_file=str(source), start=0, end=duration, input_duration=duration, speedup=1,
+    timeline = app.Timeline(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline.append(SimpleNamespace(input_file=str(source), start=0, end=duration, input_duration=duration, speedup=1,
         reverse=False, output_duration=duration, transition_duration=0, index=0))
-    video.clips_adjusted = True
-    return video
+    timeline.clips_adjusted = True
+    return timeline
 
 
 class _FakeTally:
@@ -598,9 +598,9 @@ class _FakeTally:
 
 
 def test_size_estimate_extrapolates_the_recent_compression_ratio(app, tmp_path):
-    video = _estimator_video(app, tmp_path)
+    timeline = _estimator_video(app, tmp_path)
     tally = _FakeTally()
-    estimator = app.OutputSizeEstimator(video, tally)
+    estimator = app.OutputSizeEstimator(timeline, tally)
     assert estimator.enabled and estimator.window == 20
 
     # The output uses 15 bytes per second of video, so the 1000-byte source should become about 1500 bytes.
@@ -613,9 +613,9 @@ def test_size_estimate_extrapolates_the_recent_compression_ratio(app, tmp_path):
 
 
 def test_size_estimate_waits_for_the_window_and_the_packet_tally(app, tmp_path):
-    video = _estimator_video(app, tmp_path)
+    timeline = _estimator_video(app, tmp_path)
     tally = _FakeTally()
-    estimator = app.OutputSizeEstimator(video, tally)
+    estimator = app.OutputSizeEstimator(timeline, tally)
 
     # Before the tally has counted anything, nothing can be compared.
     assert estimator.update(5, 50) is None
@@ -628,11 +628,11 @@ def test_size_estimate_waits_for_the_window_and_the_packet_tally(app, tmp_path):
 
 def test_size_estimate_starts_before_long_videos_reach_the_full_window(app, tmp_path):
     # A two-hour video has a six-minute window, but an estimate should appear after the minimum.
-    video = _estimator_video(app, tmp_path, duration=7200)
-    video[0].input_file = str(tmp_path / 'long.mp4')
+    timeline = _estimator_video(app, tmp_path, duration=7200)
+    timeline[0].input_file = str(tmp_path / 'long.mp4')
     (tmp_path / 'long.mp4').write_bytes(b'x' * 72000)
     tally = _FakeTally()
-    estimator = app.OutputSizeEstimator(video, tally)
+    estimator = app.OutputSizeEstimator(timeline, tally)
     assert estimator.window == 360
 
     for second in range(1, estimator.MIN_ENCODED_SECONDS + 1):
@@ -646,6 +646,6 @@ def test_size_estimate_starts_before_long_videos_reach_the_full_window(app, tmp_
 def test_size_estimate_is_disabled_for_short_or_multi_clip_videos(app, tmp_path):
     assert not app.OutputSizeEstimator(_estimator_video(app, tmp_path, duration=15), _FakeTally()).enabled
 
-    video = _estimator_video(app, tmp_path)
-    video.append(SimpleNamespace(**{**vars(video[0]), 'index': 1}))
-    assert not app.OutputSizeEstimator(video, _FakeTally()).enabled
+    timeline = _estimator_video(app, tmp_path)
+    timeline.append(SimpleNamespace(**{**vars(timeline[0]), 'index': 1}))
+    assert not app.OutputSizeEstimator(timeline, _FakeTally()).enabled
