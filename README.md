@@ -1,15 +1,18 @@
 # ffswak
 
-A Python wrapper for `ffmpeg` that simplifies common video editing tasks.
+A Python wrapper for `ffmpeg` that simplifies common video and audio editing tasks.
 
 Things you can do:
 
-* Scale the video so that it isn't too large
-* Extract a short clip from a long video
-* Rotate the video, automatically zooming so that there are no black spaces on the sides
+* Scale a video so that it isn't too large
+* Extract a short clip from a long video or audio file
+* Join clips from several files, with fade transitions
+* Speed up, slow down, reverse, or change the volume of video and audio
+* Rotate a video, automatically zooming so that there are no black spaces on the sides
 * Stabilize a shaky video
-* Crop to zoom in on part of the video
-* Re-encode the video using the HEVC encoder (h265)
+* Crop to zoom in on part of a video
+* Re-encode video using the HEVC encoder (h265), and audio using AAC
+* Extract the audio from a video, or convert audio, as MP3, AAC, Opus, FLAC or WAV
 
 # Getting Started
 
@@ -120,7 +123,29 @@ Increase the volume of all the videos by 100%, but stabilize only the second vid
 Use the `--` syntax whenever you need to specify per-input options. Global options go before the `--`. Per-input options
 go before the file name, and any time ranges go after the file name.
 
-## Example 5: Cropping and slowing one clip
+## Example 5: Extract or convert audio
+
+```sh
+ffswak -o song.mp3 concert.mov 1:30-5:10
+```
+
+Save just the audio of part of a video as an MP3 file. The `-o` extension chooses the output format:
+
+| Extension | Contents |
+| --- | --- |
+| `.mp4`, `.mov`, `.m4v`, `.mkv` | Video (HEVC) and audio (AAC). `.mp4` is the default. |
+| `.m4a` | Audio only, AAC. Used automatically when every input is audio-only. |
+| `.mp3` | Audio only, MP3. The most widely playable choice. |
+| `.opus` | Audio only, Opus. The best quality for the file size. |
+| `.flac` | Audio only, lossless FLAC. |
+| `.wav` | Audio only, uncompressed 16-bit PCM. |
+
+With an audio-only extension, any video in the inputs is ignored, so video options such as cropping have no effect, and
+stabilization is an error. Audio inputs work too: `ffswak -o clip.opus -p 1.5 podcast.m4a 10:00-20:00` speeds up ten
+minutes of a podcast and saves it as Opus. As with video, compatible audio that needs no changes is copied rather than
+re-encoded.
+
+## Example 6: Cropping and slowing one clip
 
 ```sh
 ffswak -- input.mov 0-10 -cs .5 -cl bc -s .5 input.mov 10-15 input.mov 15-20
@@ -136,38 +161,39 @@ This help message shows all of the options
 ```
 usage: ffswak [global options] -- [per-file options] input_file [time_ranges ...] [ [per-file options] input_file [time_ranges... ] ... ]
 
-A Python wrapper for ffmpeg that simplifies common video editing tasks.
+A Python wrapper for ffmpeg that simplifies common video and audio editing tasks.
 
 TIME FORMAT is [[HH:]MM:]SS[.frac] or NNN[.frac] or .frac. Time ranges do not include
 transition times. A warning will be issued if the end of an input file requires the transition to
 include part of the specified time range.
 
-Global options apply to all files. Video options override global options for a specific
-file. "--" can be omitted if there are no per-video options.
+Global options apply to all files. Per-file options override global options for a specific
+file. "--" can be omitted if there are no per-file options.
 
 Global-Only Options:
-  General options, and options for the output video.
+  General options, and options for the output file.
 
   -F, --frame-rate-limit FRAME_RATE_LIMIT
                         Maximum frame rate.
   -D, --dimensions-limit DIMENSIONS_LIMIT
-                        Maximum dimensions. .5 means 50% as wide and tall; .5,1 means half as wide, full height; 16:9 means the largest possible video with that aspect ratio;
-                        1280x720 means exactly that size
+                        Maximum dimensions. .5 means 50% as wide and tall; .5,1 means half as wide, full height; 16:9 means the largest possible video with that aspect
+                        ratio; 1280x720 means exactly that size
   -o, --output-file OUTPUT_FILE
-                        Output file. Relative paths use -O if specified, otherwise the current directory.
-                        Absolute paths override -O. Existing filenames get a random suffix.
+                        Output file. The extension chooses the container: .mp4, .mov, .m4v or .mkv for video, or .m4a, .mp3, .opus, .flac or .wav for audio only (any
+                        video is dropped). Relative paths use -O if specified, otherwise the current directory. Absolute paths override -O. Existing filenames get a
+                        random suffix.
   -O, --output-dir OUTPUT_DIR
-                        Output directory, also used as the base for relative -o paths.
-                        Without -o, defaults to the configured output directory.
+                        Output directory, also used as the base for relative -o paths. Without -o, defaults to the configured output directory.
   -d, --debug           Enable debugging messages
   --help                Show this help message and exit.
+  --version             Show the package version and exit.
 
-Video Options:
-  Options for videos. Can be specified at the global or per-video level.
+Per-File Options:
+  Options for each input file. Can be specified at the global or per-file level.
 
   -cl, --crop-location CROP_LOCATION
-                        Cropped portion should be in the top/middle/bottom and left/center/right. ".2,.3" means 20% over from the left, and 30% down from the top. 100% means
-                        the right side of the crop window will be aligned with the right side of the original video.
+                        Cropped portion should be in the top/middle/bottom and left/center/right. ".2,.3" means 20% over from the left, and 30% down from the top. 100%
+                        means the right side of the crop window will be aligned with the right side of the original video.
   -cs, --crop-size CROP_SIZE
                         Cropped portion size. .5 means 50% as wide and tall; .5,1 means half as wide, full height; 1280x720 means exactly that size
   -p, --speedup SPEEDUP
@@ -175,8 +201,8 @@ Video Options:
   -r, --rotate ROTATE   Rotate the video, cropping as needed. Positive values are clockwise.
   -v, --volume VOLUME   Modify volume level. 2 means twice as loud. 0 means omit the audio track.
   -s, --stabilize       Stabilize the video
-  -t, --tripod TRIPOD   Enable tripod mode, stabilizing on the time specified in TIME FORMAT.
-  -R, --reverse         Reverse the video.
+  -t, --tripod TRIPOD   Enable tripod-mode stabilization, using the frame at the specified time as the reference.
+  -R, --reverse         Reverse the clip.
   -T, --transition-duration TRANSITION_DURATION
                         Transition duration when concatenating ranges, in TIME FORMAT.
   -I, --interlace-test  Enable testing the video for interlacing.

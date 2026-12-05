@@ -3,7 +3,8 @@
 
 DEFAULT_OUTPUT_DIR = '~/Pictures/Import'
 
-# Implies the container type. Examples: mov, mkv, mp4
+# Implies the container type for generated filenames. Examples: mov, mkv, mp4. Use -o to choose another container,
+# including an audio-only one.
 OUTPUT_FILENAME_EXTENSION = 'mp4'
 
 MAX_DIMENSIONS='1920x1080'
@@ -43,6 +44,27 @@ CRF = 20
 AUDIO_CODEC = 'aac'
 AUDIO_BITRATE = '192k'
 
+# Containers that ffswak can write. Audio-only containers drop any video in the inputs, and map to the encoder used
+# when the audio can't be stream-copied. Opus gives the best quality for its size, AAC is the most widely supported
+# efficient codec, and MP3 plays nearly everywhere.
+VIDEO_OUTPUT_EXTENSIONS = {'.m4v', '.mkv', '.mov', '.mp4'}
+AUDIO_ONLY_OUTPUT_ENCODERS = {
+    '.flac': 'flac',
+    '.m4a': AUDIO_CODEC,
+    '.mp3': 'libmp3lame',
+    '.opus': 'libopus',
+    '.wav': 'pcm_s16le',
+}
+# Bitrates for lossy audio encoders. Opus at 128k is transparent for stereo music. Lossless encoders take no bitrate.
+AUDIO_BITRATES_BY_ENCODER = {
+    AUDIO_CODEC: AUDIO_BITRATE,
+    'libmp3lame': '192k',
+    'libopus': '128k',
+}
+LOSSLESS_AUDIO_OUTPUT_EXTENSIONS = {'.flac', '.wav'}
+# The hvc1 tag lets macOS show thumbnails and play HEVC. Only the MP4 family of containers uses it.
+HVC1_TAG_EXTENSIONS = {'.m4v', '.mov', '.mp4'}
+
 # Global descriptive tags that can safely describe an edited output. A tag is copied only when every non-blank source
 # value agrees; missing values are treated as "don't care." Location is intentionally included for personal-media use.
 PRESERVED_METADATA_KEYS = [
@@ -58,6 +80,10 @@ AUDIO_COPY_CODECS_BY_EXTENSION = {
     '.mov': {'aac', 'alac'},
     '.mp4': {'aac', 'alac'},
     '.webm': {'opus', 'vorbis'},
+    '.flac': {'flac'},
+    '.mp3': {'mp3'},
+    '.opus': {'opus'},
+    '.wav': {'pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le'},
 }
 FLEXIBLE_AUDIO_COPY_EXTENSIONS = {'.mka', '.mkv'}
 
@@ -619,12 +645,14 @@ class Video(list):
             if clip.audio_filters:
                 return False
 
-        if self.max_audio_bitrate > 192 * 1024:
+        output_extension = self.output_extension
+
+        # Lossless outputs never shrink by re-encoding, so copying a compatible stream is always better.
+        if self.max_audio_bitrate > 192 * 1024 and output_extension not in LOSSLESS_AUDIO_OUTPUT_EXTENSIONS:
             return False
 
         clip = self[0]
         audio_codec = getattr(clip, 'audio_codec', None)
-        output_extension = self.output_extension
 
         return output_extension in FLEXIBLE_AUDIO_COPY_EXTENSIONS or \
             audio_codec in AUDIO_COPY_CODECS_BY_EXTENSION.get(output_extension, set())
@@ -632,15 +660,40 @@ class Video(list):
     #-------------------------------------------------------------------------------------------------------------------
 
     @property
+    def requested_extension(self):
+        if self._requested_output_file is None:
+            return None
+
+        return os.path.splitext(self._requested_output_file)[1].lower()
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # True when the user asked for an audio-only container, in which case any input video is ignored.
+    @property
+    def audio_only_output(self):
+        return self.requested_extension in AUDIO_ONLY_OUTPUT_ENCODERS
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    @property
     def output_extension(self):
-        # Audio-only outputs always use M4A, regardless of the requested extension.
+        if self.audio_only_output:
+            return self.requested_extension
+
+        # Audio-only inputs written without an audio-only extension use M4A.
         if self.max_video_bitrate is None and self.max_audio_bitrate is not None:
             return '.m4a'
 
-        if self._requested_output_file is not None:
-            return os.path.splitext(self._requested_output_file)[1].lower()
+        if self.requested_extension is not None:
+            return self.requested_extension
 
         return f'.{OUTPUT_FILENAME_EXTENSION.lower()}'
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    @property
+    def audio_encoder(self):
+        return AUDIO_ONLY_OUTPUT_ENCODERS.get(self.output_extension, AUDIO_CODEC)
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -1033,6 +1086,10 @@ class Clip:
 
         for stream in streams:
             if stream.get('codec_type') == 'video':
+                # Audio-only outputs don't use the video, so don't spend time probing or analyzing it.
+                if getattr(self, 'ignore_video', False):
+                    continue
+
                 # Let's ignore the album art stream from audio files
                 disposition = stream.get('disposition', {})
                 if disposition.get('attached_pic') or disposition.get('album_art'):
@@ -1155,6 +1212,9 @@ class Clip:
 
         if not self.stabilize:
             return
+
+        if getattr(self, 'ignore_video', False):
+            raise argparse.ArgumentTypeError('Cannot stabilize when the output file is audio-only.')
 
         if self.video_bitrate is None:
             raise argparse.ArgumentTypeError(f'Cannot stabilize a movie with no video stream.')
@@ -1287,6 +1347,29 @@ def encoder_pixel_formats(ffmpeg_command, encoder):
 #-----------------------------------------------------------------------------------------------------------------------
 
 @lru_cache
+def available_encoders(ffmpeg_command):
+    command = [ffmpeg_command, '-hide_banner', '-encoders']
+
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.exit(f'Cannot list FFmpeg encoders: {error}')
+
+    # Encoder lines look like " A....D libmp3lame           libmp3lame MP3 (MPEG audio layer 3) (codec mp3)"
+    return {fields[1] for line in result.stdout.splitlines()
+        if len(fields := line.split()) >= 2 and re.fullmatch(r'[VAS][A-Z.]{5}', fields[0])}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+def require_encoder(encoder, output_extension):
+    if encoder not in available_encoders(FFMPEG):
+        eprint(f'[red]Error[/]: FFmpeg is missing the {encoder} encoder, which is needed to write audio to a '
+            f'{output_extension} file. Install an FFmpeg build that includes it.')
+        sys.exit(1)
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+@lru_cache
 def ffprobe(input_file):
     dprint(f'  - Calling ffprobe to fetch video properties from {input_file}', style='violet', paths=[input_file])
 
@@ -1394,12 +1477,12 @@ def global_options_parser():
         '[ [per-file options] input_file [time_ranges... ] ... ]'
 
     parser = argparse.ArgumentParser(prog='ffswak', usage=usage, formatter_class=argparse.RawDescriptionHelpFormatter,
-        description='A Python wrapper for ffmpeg that simplifies common video editing tasks.\n\n' \
+        description='A Python wrapper for ffmpeg that simplifies common video and audio editing tasks.\n\n' \
             'TIME FORMAT is [[HH:]MM:]SS[.frac] or NNN[.frac] or .frac. Time ranges do not include\n' \
             'transition times. A warning will be issued if the end of an input file requires the transition to\n' \
             'include part of the specified time range.\n\n' \
-            'Global options apply to all files. Video options override global options for a specific\n' \
-            'file. "--" can be omitted if there are no per-video options.',
+            'Global options apply to all files. Per-file options override global options for a specific\n' \
+            'file. "--" can be omitted if there are no per-file options.',
         epilog= 'Generally speaking, bitrate, frame rate, etc. will be chosen to avoid degrading the quality.\n' \
             'Width and height will be automatically adjusted (with a warning) when it\'s obvious that they are\n' \
             'wrong. e.g. Width and height will be swapped when all the inputs are portrait instead of landscape.',
@@ -1408,7 +1491,7 @@ def global_options_parser():
     # These options can't be used at the per-file level
     # XXX: All of these should be passed to Video.__init__()
     global_group = parser.add_argument_group('Global-Only Options',
-        description='General options, and options for the output video.')
+        description='General options, and options for the output file.')
 
     global_group.add_argument('-F', '--frame-rate-limit', type=positive_float_type, default=60.0,
         help='Maximum frame rate.')
@@ -1416,8 +1499,9 @@ def global_options_parser():
         help='Maximum dimensions. .5 means 50%% as wide and tall; .5,1 means half as wide, full height; '
           '16:9 means the largest possible video with that aspect ratio; 1280x720 means exactly that size')
     global_group.add_argument('-o', '--output-file',
-        help='Output file. Relative paths use -O if specified, otherwise the current directory. '
-        'Absolute paths override -O. Existing filenames get a random suffix.')
+        help='Output file. The extension chooses the container: .mp4, .mov, .m4v or .mkv for video, or .m4a, .mp3, '
+        '.opus, .flac or .wav for audio only (any video is dropped). Relative paths use -O if specified, otherwise '
+        'the current directory. Absolute paths override -O. Existing filenames get a random suffix.')
     global_group.add_argument('-O', '--output-dir', default=None,
         help=f'Output directory, also used as the base for relative -o paths. '
         f'Without -o, defaults to {DEFAULT_OUTPUT_DIR}.')
@@ -1427,8 +1511,8 @@ def global_options_parser():
     global_group.add_argument('--version', action='version', version=f'%(prog)s {package_version()}',
         help='Show the package version and exit.')
 
-    clip_group = parser.add_argument_group('Video Options',
-        description='Options for videos. Can be specified at the global or per-video level.')
+    clip_group = parser.add_argument_group('Per-File Options',
+        description='Options for each input file. Can be specified at the global or per-file level.')
 
     add_clip_options(clip_group)
 
@@ -1739,7 +1823,7 @@ def add_clip_options(parser, global_args=None):
     parser.add_argument('-t', '--tripod', type=nonnegative_time_type, default=default('tripod', None),
         help='Enable tripod-mode stabilization, using the frame at the specified time as the reference.')
     parser.add_argument('-R', '--reverse', action='store_true', default=default('reverse', False),
-        help='Reverse the video.')
+        help='Reverse the clip.')
     parser.add_argument('-T', '--transition-duration', type=nonnegative_time_type,
         default=default('transition_duration', 0.5),
         help='Transition duration when concatenating ranges, in TIME FORMAT.')
@@ -1795,8 +1879,24 @@ def make_clips(clip_args, video):
         attrs['start'] = time_range.start
         attrs['end'] = time_range.end
         attrs['index'] = len(video)
+        attrs['ignore_video'] = video.audio_only_output
 
         video += [ Clip(**attrs) ]
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+def validate_output_extension(parser, output_file):
+    if output_file is None:
+        return
+
+    extension = os.path.splitext(output_file)[1].lower()
+
+    if extension in VIDEO_OUTPUT_EXTENSIONS or extension in AUDIO_ONLY_OUTPUT_ENCODERS:
+        return
+
+    supported = ', '.join(sorted(VIDEO_OUTPUT_EXTENSIONS | set(AUDIO_ONLY_OUTPUT_ENCODERS)))
+    description = f'extension {extension}' if extension else 'no extension'
+    parser.error(f'Output file {output_file} has {description}. Supported extensions: {supported}')
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -1827,6 +1927,8 @@ def parse_arguments():
         disable_pretty_exceptions()
         enable_pretty_exceptions()
 
+    validate_output_extension(global_parser, global_args.output_file)
+
     video = Video(global_args.output_dir, global_args.output_file, global_args.dimensions_limit,
         global_args.frame_rate_limit)
 
@@ -1846,6 +1948,10 @@ def parse_arguments():
             clip_args.time_ranges.append(time_range)
 
         make_clips(clip_args, video)
+
+    if video.audio_only_output and video.max_audio_bitrate is None:
+        global_parser.error(f'Cannot write audio-only output {global_args.output_file}: no input has an audio track '
+            'to use.')
 
     video.adjust_clip_durations_for_transitions()
 
@@ -2583,7 +2689,8 @@ def build_encode_command_with_parameters(video, f_previous_video, f_previous_aud
             named_params['bufsize'] = 2*video.max_video_bitrate
 
             # Needed for thumbnails to work on Mac
-            named_params['tag:v'] = 'hvc1'
+            if video.output_extension in HVC1_TAG_EXTENSIONS:
+                named_params['tag:v'] = 'hvc1'
 
             # Helps prevent failures with some malformed input videos
             named_params['max_muxing_queue_size'] = 1024
@@ -2592,8 +2699,11 @@ def build_encode_command_with_parameters(video, f_previous_video, f_previous_aud
         if video.can_copy_audio:
             named_params['acodec'] = 'copy'
         else:
-            named_params['acodec'] = AUDIO_CODEC
-            named_params['audio_bitrate'] = AUDIO_BITRATE
+            encoder = video.audio_encoder
+            require_encoder(encoder, video.output_extension)
+            named_params['acodec'] = encoder
+            if encoder in AUDIO_BITRATES_BY_ENCODER:
+                named_params['audio_bitrate'] = AUDIO_BITRATES_BY_ENCODER[encoder]
 
     # .m4v can contain HEVC in an MP4 container, but FFmpeg's extension guessing
     # selects the legacy iPod muxer, which rejects HEVC. Override only that case.
@@ -3249,7 +3359,8 @@ def encode_video(video):
     tally = SourcePacketTally(video, command)
 
     try:
-        run_ffmpeg_with_progress(tally.command, 'Running ffmpeg to encode video...',
+        kind = 'audio' if video.max_video_bitrate is None else 'video'
+        run_ffmpeg_with_progress(tally.command, f'Running ffmpeg to encode {kind}...',
             video.output_file, video.output_duration, True, packet_tally=tally,
             size_estimator=OutputSizeEstimator(video, tally))
         tally.finish()
@@ -3491,7 +3602,8 @@ def main():
 
     encode_video(video)
 
-    cprint(f"[violet]Video encoded to {video.output_file}[/]")
+    kind = 'Audio' if video.max_video_bitrate is None else 'Video'
+    cprint(f"[violet]{kind} encoded to {video.output_file}[/]")
 
     if encoded_file_not_much_smaller(video):
         copy_video(video)
