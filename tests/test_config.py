@@ -2,6 +2,7 @@
 import importlib.util
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -92,6 +93,28 @@ def test_template_is_written_once_and_never_replaced(app, tmp_path):
     assert path.read_text() == 'crf = 24\n'
 
 
+def test_reference_copy_is_read_only_and_kept_current(app, tmp_path):
+    path = tmp_path / 'ffswak' / 'config.default.toml'
+    app.write_reference_config(str(path))
+    assert path.read_text() == app.config_template(reference=True)
+    assert tomllib.loads(path.read_text()) == {}
+    assert stat.S_IMODE(path.stat().st_mode) == 0o444
+
+    # An unchanged copy is left alone.
+    inode = path.stat().st_ino
+    app.write_reference_config(str(path))
+    assert path.stat().st_ino == inode
+
+    # A stale copy is replaced, though it's read-only, and no temporary file is left behind.
+    path.chmod(0o644)
+    path.write_text('# crf = 18\n')
+    path.chmod(0o444)
+    app.write_reference_config(str(path))
+    assert path.read_text() == app.config_template(reference=True)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o444
+    assert [entry.name for entry in path.parent.iterdir()] == ['config.default.toml']
+
+
 def test_config_path_follows_xdg(app, tmp_path, monkeypatch):
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path))
     assert app.config_path() == str(tmp_path / 'ffswak' / 'config.toml')
@@ -121,6 +144,7 @@ def test_first_run_creates_the_template_and_help_shows_configured_defaults(tmp_p
     path = tmp_path / 'ffswak' / 'config.toml'
     assert result.returncode == 0
     assert path.exists()
+    assert (tmp_path / 'ffswak' / 'config.default.toml').exists()
     assert 'Created the configuration file' in result.stdout
 
     path.write_text('output_dir = "/srv/videos"\n')

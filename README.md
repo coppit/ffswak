@@ -83,9 +83,12 @@ output_dir = "~/Movies/Import"
 crf = 22
 ```
 
-Settings left commented out follow any future changes to the built-in defaults. Each user has their own file, so several
-users can share one installation with different settings. Command-line options override the file. ffswak stops with an
-error naming the setting if the file has a misspelled setting or a value of the wrong type.
+Settings left commented out follow any future changes to the built-in defaults. Your file isn't updated when the
+defaults change or settings are added, so ffswak keeps a read-only `config.default.toml` beside it that always shows the
+current defaults and every available setting. ffswak doesn't read that file, so edit `config.toml` instead. Each user
+has their own file, so several users can share one installation with different settings. Command-line options override
+the file. ffswak stops with an error naming the setting if the file has a misspelled setting or a value of the wrong
+type.
 
 # Usage Examples
 

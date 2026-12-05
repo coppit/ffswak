@@ -188,7 +188,10 @@ def config_path():
     if not os.path.isabs(config_home):
         config_home = os.path.join(os.path.expanduser('~'), '.config')
 
-    return os.path.join(config_home, 'ffswak', 'config.toml')
+    return os.path.join(config_home, 'ffswak', CONFIG_FILENAME)
+
+CONFIG_FILENAME = 'config.toml'
+REFERENCE_CONFIG_FILENAME = 'config.default.toml'
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -265,14 +268,21 @@ TEMPLATE_WIDTH = 120
 #-----------------------------------------------------------------------------------------------------------------------
 
 # A configuration file with every setting commented out, so that it documents the settings without pinning their
-# current defaults.
-def config_template():
+# current defaults. The user's file starts as this template; the reference copy is regenerated whenever it changes.
+def config_template(reference=False):
     defaults = Config()
 
-    lines = textwrap.wrap('ffswak configuration. Every setting below is commented out, so ffswak uses its built-in '
-        'default. To change a setting, uncomment it and edit its value. Settings left commented out follow any future '
-        'changes to the built-in defaults. Command-line options override these settings.',
-        width=TEMPLATE_WIDTH, initial_indent='# ', subsequent_indent='# ')
+    if reference:
+        introduction = f'ffswak\'s current built-in defaults, for reference. ffswak does not read this file, and ' \
+            f'replaces it whenever the defaults or settings change. To change a setting, edit {CONFIG_FILENAME} ' \
+            'in this directory instead.'
+    else:
+        introduction = 'ffswak configuration. Every setting below is commented out, so ffswak uses its built-in ' \
+            'default. To change a setting, uncomment it and edit its value. Settings left commented out follow any ' \
+            'future changes to the built-in defaults. Command-line options override these settings. ' \
+            f'{REFERENCE_CONFIG_FILENAME} in this directory always shows the current defaults and settings.'
+
+    lines = textwrap.wrap(introduction, width=TEMPLATE_WIDTH, initial_indent='# ', subsequent_indent='# ')
 
     for config_field in fields(Config):
         lines.append('')
@@ -298,6 +308,40 @@ def write_config_template(path):
         return
 
     cprint(f'Created the configuration file {escape(path)}. Edit it to change ffswak\'s defaults.')
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Keep a read-only copy of the current template beside the user's file, since the user's own copy goes stale as
+# defaults change and settings are added. It's compared by content rather than by version, so that a source checkout
+# also stays current.
+def write_reference_config(path):
+    content = config_template(reference=True)
+
+    try:
+        with open(path) as reference_file:
+            if reference_file.read() == content:
+                return
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        eprint(f'[yellow1]WARNING[/]: Could not read {escape(path)}: {e.strerror}')
+        return
+
+    # Replace the file atomically, which works even though it's read-only, and never leaves a partial file behind.
+    directory = os.path.dirname(path)
+    try:
+        os.makedirs(directory, exist_ok=True)
+        descriptor, temporary_path = tempfile.mkstemp(dir=directory, prefix='.config.default.', suffix='.tmp')
+        try:
+            with os.fdopen(descriptor, 'w') as temporary_file:
+                temporary_file.write(content)
+            os.chmod(temporary_path, 0o444)
+            os.replace(temporary_path, path)
+        except BaseException:
+            os.unlink(temporary_path)
+            raise
+    except OSError as e:
+        eprint(f'[yellow1]WARNING[/]: Could not write {escape(path)}: {e.strerror}')
 
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -3774,6 +3818,7 @@ def main():
     global CONFIG
     path = config_path()
     write_config_template(path)
+    write_reference_config(os.path.join(os.path.dirname(path), REFERENCE_CONFIG_FILENAME))
     try:
         CONFIG = load_config(path)
     except ConfigError as e:
