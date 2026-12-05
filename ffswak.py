@@ -1,8 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 
+# Require Python 3.11 so installations receive a currently supported interpreter. Check before the other imports, some
+# of which need 3.11 (such as tomllib), so that an older Python gets this message instead of an ImportError.
+import sys
+
+MIN_PYTHON_MAJOR = 3
+MIN_PYTHON_MINOR = 11
+
+if sys.version_info < (MIN_PYTHON_MAJOR, MIN_PYTHON_MINOR):
+    sys.exit(f"Error: This script requires Python {MIN_PYTHON_MAJOR}.{MIN_PYTHON_MINOR} or newer. "
+             f"You are running Python {sys.version.split(' ')[0]}.")
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 import argparse, atexit, copy, datetime, ffmpeg, humanize, json, math, os, psutil, random
-import re, select, shlex, shutil, signal, stat, subprocess, sys, tempfile, textwrap, threading, time, tomllib
+import re, select, shlex, shutil, signal, stat, subprocess, tempfile, textwrap, threading, time, tomllib
 from importlib.metadata import PackageNotFoundError, version
 
 from enum import Enum
@@ -16,16 +29,6 @@ from rich.text import Text
 from rich.traceback import install as install_pretty_exceptions
 from dataclasses import dataclass, field, fields
 from typing import NamedTuple
-
-#-----------------------------------------------------------------------------------------------------------------------
-
-# Require Python 3.11 so installations receive a currently supported interpreter.
-MIN_PYTHON_MAJOR = 3
-MIN_PYTHON_MINOR = 11
-
-if sys.version_info < (MIN_PYTHON_MAJOR, MIN_PYTHON_MINOR):
-    sys.exit(f"Error: This script requires Python {MIN_PYTHON_MAJOR}.{MIN_PYTHON_MINOR} or newer. "
-             f"You are running Python {sys.version.split(' ')[0]}.")
 
 #-----------------------------------------------------------------------------------------------------------------------
 
