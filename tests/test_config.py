@@ -35,13 +35,13 @@ def test_missing_file_uses_the_built_in_defaults(app, tmp_path):
 
 def test_file_overrides_only_the_settings_it_sets(app, tmp_path):
     config = app.Config.load(write(tmp_path / 'config.toml',
-        'output_dir = "~/Movies"\ncrf = 24\nwarning_threshold = 12.5\npreserved_metadata_keys = ["title"]\n'))
+        'output_dir = "~/Movies"\nvideo_quality = 24\nwarning_threshold = 12.5\npreserved_metadata_keys = ["title"]\n'))
     assert config.output_dir == '~/Movies'
     assert config.expanded_output_dir == os.path.expanduser('~/Movies')
-    assert config.crf == 24
+    assert config.video_quality == 24
     assert config.warning_threshold == 12.5
     assert config.preserved_metadata_keys == ['title']
-    assert config.video_codec == app.Config().video_codec
+    assert config.video_encoder == app.Config().video_encoder
 
 
 def test_default_output_directory_is_the_current_directory(app, tmp_path, monkeypatch):
@@ -54,15 +54,17 @@ def test_whole_numbers_are_accepted_for_decimal_settings(app, tmp_path):
 
 
 @pytest.mark.parametrize('text, message', [
-    ('crf = "20"', 'crf .* must be a whole number'),
-    ('crf = 20.5', 'crf .* must be a whole number'),
-    ('crf = true', 'crf .* must be a whole number'),
+    ('video_quality = "20"', 'video_quality .* must be a whole number'),
+    ('video_quality = 20.5', 'video_quality .* must be a whole number'),
+    ('video_quality = true', 'video_quality .* must be a whole number'),
     ('copy_threshold = "2"', 'copy_threshold .* must be a number'),
-    ('video_codec = 265', 'video_codec .* must be a quoted string'),
+    ('video_encoder = 265', 'video_encoder .* must be a quoted string'),
+    ('video_encoder = "libx264"', "video_encoder 'libx264' .* is not supported"),
+    ('video_encoder = "libx265"\nvideo_codec = "libx265"', 'sets both video_encoder and video_codec'),
     ('preserved_metadata_keys = "title"', 'preserved_metadata_keys .* must be a list of quoted strings'),
     ('preserved_metadata_keys = ["title", 1]', 'preserved_metadata_keys .* must be a list of quoted strings'),
     ('vidstab_shakyness = 8', "Unknown setting 'vidstab_shakyness'"),
-    ('crf = ', 'is not valid TOML'),
+    ('video_quality = ', 'is not valid TOML'),
     ('output_extension = "avi"', "output_extension 'avi' .* is not supported"),
     ('max_dimensions = "big"', 'max_dimensions .* Invalid dimensions format'),
 ])
@@ -83,9 +85,33 @@ def test_template_documents_every_setting_without_setting_any(app):
     assert tomllib.loads(template) == {}
     assert all(len(line) <= app.Config.TEMPLATE_WIDTH for line in template.splitlines())
 
-    # Uncommenting every setting reproduces the built-in defaults exactly.
-    uncommented = re.sub(r'^# (?=[a-z_]+ = |    "|\])', '', template, flags=re.MULTILINE)
+    # Uncommenting every setting reproduces the built-in defaults exactly. The encoder examples are alternatives, so
+    # they're left out here.
+    uncommented = re.sub(r'^# (?=[a-z_]+ = |    "|\])(?!video_encoder|video_quality)', '', template,
+        flags=re.MULTILINE)
     assert app.Config(**tomllib.loads(uncommented)) == app.Config()
+
+
+def test_template_has_a_working_example_for_each_encoder(app, tmp_path):
+    template = app.Config.template()
+    pairs = re.findall(r'^# (video_encoder = .*)\n# (video_quality = .*)$', template, flags=re.MULTILINE)
+    assert len(pairs) == len(app.VIDEO_ENCODERS)
+
+    for encoder_line, quality_line in pairs:
+        config = app.Config.load(write(tmp_path / 'config.toml', f'{encoder_line}\n{quality_line}\n'))
+        assert config.video_quality == app.VIDEO_ENCODERS[config.video_encoder].default_quality
+
+
+def test_old_setting_names_still_work(app, tmp_path):
+    config = app.Config.load(write(tmp_path / 'config.toml', 'video_codec = "libx265"\ncrf = 24\n'))
+    assert (config.video_encoder, config.video_quality) == ('libx265', 24)
+
+
+def test_video_quality_applies_only_to_the_configured_encoder(app):
+    config = app.Config(video_encoder='hevc_videotoolbox', video_quality=70)
+    assert config.quality_for('hevc_videotoolbox') == 70
+    assert config.quality_for('libx265') == 20
+    assert app.Config(video_encoder='hevc_nvenc').quality_for('hevc_nvenc') == 26
 
 
 def test_template_is_written_once_and_never_replaced(app, tmp_path):
@@ -93,9 +119,9 @@ def test_template_is_written_once_and_never_replaced(app, tmp_path):
     app.Config.write_template(str(path))
     assert path.read_text() == app.Config.template()
 
-    path.write_text('crf = 24\n')
+    path.write_text('video_quality = 24\n')
     app.Config.write_template(str(path))
-    assert path.read_text() == 'crf = 24\n'
+    assert path.read_text() == 'video_quality = 24\n'
 
 
 def test_reference_copy_is_read_only_and_kept_current(app, tmp_path):
@@ -112,7 +138,7 @@ def test_reference_copy_is_read_only_and_kept_current(app, tmp_path):
 
     # A stale copy is replaced, though it's read-only, and no temporary file is left behind.
     path.chmod(0o644)
-    path.write_text('# crf = 18\n')
+    path.write_text('# video_quality = 18\n')
     path.chmod(0o444)
     app.Config.write_reference(str(path))
     assert path.read_text() == app.Config.template(reference=True)
@@ -161,7 +187,7 @@ def test_first_run_creates_the_template_and_help_shows_configured_defaults(tmp_p
 
 def test_invalid_configuration_stops_with_an_error(tmp_path):
     (tmp_path / 'ffswak').mkdir()
-    (tmp_path / 'ffswak' / 'config.toml').write_text('crf = "high"\n')
+    (tmp_path / 'ffswak' / 'config.toml').write_text('video_quality = "high"\n')
     result = run_ffswak(tmp_path, '--help')
     assert result.returncode == 1
-    assert 'crf' in result.stderr and 'must be a whole number' in result.stderr
+    assert 'video_quality' in result.stderr and 'must be a whole number' in result.stderr

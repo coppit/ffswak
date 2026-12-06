@@ -70,12 +70,26 @@ def test_encoder_without_pixel_formats_reports_error(app, monkeypatch):
 
 
 def test_pixel_format_selection_uses_configured_encoder(app, monkeypatch):
-    monkeypatch.setattr(app.CONFIG, 'video_codec', 'prores_ks')
+    monkeypatch.setattr(app.CONFIG, 'video_encoder', 'hevc_nvenc')
     monkeypatch.setattr(app, 'encoder_pixel_formats', lambda command, encoder:
-        ('yuv422p10le', 'yuva444p10le') if encoder == 'prores_ks' else ('yuv420p',))
+        ('yuv422p10le', 'yuva444p10le') if encoder == 'hevc_nvenc' else ('yuv420p',))
     timeline = app.Timeline('/tmp', None, app.Dimensions(320, 240), 24)
     timeline.append(SimpleNamespace(video_bitrate=500000, pixel_format='yuv420p'))
     assert timeline.max_pixel_format == 'yuv422p10le'
+
+
+def test_hardware_encoder_options_avoid_known_pitfalls(app):
+    def options(name):
+        return app.VIDEO_ENCODERS[name].encode_options('yuv420p10le', 50, 4_000_000)
+
+    # VideoToolbox ignores -q:v when -maxrate is set.
+    assert 'maxrate' not in options('hevc_videotoolbox')
+    # NVENC needs -b:v 0 for -cq to work, and an explicit -maxrate instead of its implicit cap.
+    assert options('hevc_nvenc')['b:v'] == 0 and options('hevc_nvenc')['maxrate'] == 4_000_000
+    # VAAPI encodes uploaded frames, and its output breaks if it's tagged hvc1 while encoding.
+    assert 'pix_fmt' not in options('hevc_vaapi')
+    assert not app.VIDEO_ENCODERS['hevc_vaapi'].hvc1_tag_while_encoding
+    assert options('libx265')['crf'] == 50
 
 
 def clip(app):
