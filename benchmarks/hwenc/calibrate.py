@@ -67,7 +67,7 @@ class Encoder:
     higher_is_better: bool = False
     upload: bool = False
 
-    def options(self, clip, value, args):
+    def options(self, clip, value, args, bitrate=None):
         profile = 'main10' if clip.ten_bit else 'main'
         hw_format = 'p010le' if clip.ten_bit else 'nv12'
 
@@ -77,7 +77,7 @@ class Encoder:
             options = ['-profile:v', profile, '-pix_fmt', hw_format, '-prio_speed', '1']
         elif self.name == 'nvenc':
             options = ['-profile:v', profile, '-pix_fmt', hw_format, '-preset', 'p6', '-tune', 'hq', '-rc', 'vbr',
-                       '-b:v', '0', '-spatial-aq', '1', '-temporal-aq', '1', '-rc-lookahead', '32', '-bf', '3',
+                       '-spatial-aq', '1', '-temporal-aq', '1', '-rc-lookahead', '32', '-bf', '3',
                        '-b_ref_mode', 'middle']
         elif self.name == 'qsv':
             options = ['-profile:v', profile, '-pix_fmt', hw_format, '-preset', 'slower', '-look_ahead_depth', '40',
@@ -90,9 +90,15 @@ class Encoder:
         else:
             raise AssertionError(self.name)
 
-        options = ['-c:v', self.codec, *options, self.quality_option, str(value)]
+        if bitrate is not None:
+            options = ['-c:v', self.codec, *options, '-b:v', str(bitrate)]
+        else:
+            options = ['-c:v', self.codec, *options, self.quality_option, str(value)]
+            if self.name == 'nvenc':
+                options += ['-b:v', '0']  # Otherwise NVENC's default bitrate target limits -cq
 
-        if clip.maxrate is not None:
+        # VideoToolbox switches to bitrate control when -maxrate is set, ignoring -q:v, so it gets no cap.
+        if clip.maxrate is not None and self.name != 'videotoolbox' and bitrate is None:
             options += ['-maxrate', str(clip.maxrate), '-bufsize', str(2 * clip.maxrate)]
 
         return options + shlex.split(args.extra)
@@ -126,7 +132,7 @@ def probe_clip(args, path):
     return Clip(path, '10' in stream['pix_fmt'], int(bitrate) if bitrate else None, color)
 
 
-def encode(args, encoder, clip, value, output):
+def encode(args, encoder, clip, value, output, bitrate=None):
     command = shlex.split(args.ffmpeg) + ['-hide_banner', '-v', 'error', '-y']
     if encoder.upload:
         command += ['-vaapi_device', args.vaapi_device]
@@ -135,7 +141,7 @@ def encode(args, encoder, clip, value, output):
         command += ['-t', str(args.seconds)]
     if encoder.upload:
         command += ['-vf', f'format={"p010" if clip.ten_bit else "nv12"},hwupload']
-    command += encoder.options(clip, value, args) + ['-tag:v', 'hvc1', str(output)]
+    command += encoder.options(clip, value, args, bitrate) + ['-tag:v', 'hvc1', str(output)]
 
     start = time.monotonic()
     run(command)
@@ -145,8 +151,9 @@ def encode(args, encoder, clip, value, output):
 def score(args, clip, output):
     log = output.with_suffix('.vmaf.json')
     pixel_format = 'yuv420p10le' if clip.ten_bit else 'yuv420p'
-    vmaf = (f'libvmaf=model=version=vmaf_v0.6.1\\:name=vmaf|version=vmaf_v0.6.1neg\\:name=vmaf_neg'
-            f':feature=name=psnr|name=float_ssim:log_fmt=json:log_path={log}:n_threads={args.threads}')
+    # The quotes keep the filtergraph parser from consuming the \\: escapes meant for libvmaf's own option parser.
+    vmaf = (f"libvmaf=model='version=vmaf_v0.6.1\\:name=vmaf|version=vmaf_v0.6.1neg\\:name=vmaf_neg'"
+            f":feature='name=psnr|name=float_ssim':log_fmt=json:log_path={log}:n_threads={args.threads}")
     graph = (f'[0:v]format={pixel_format},setpts=PTS-STARTPTS[distorted];'
              f'[1:v]format={pixel_format},setpts=PTS-STARTPTS[reference];[distorted][reference]{vmaf}')
     command = shlex.split(args.ffmpeg) + ['-hide_banner', '-v', 'error', '-i', str(output)]
@@ -161,6 +168,11 @@ def score(args, clip, output):
             'ssim': pooled['float_ssim']['mean']}
 
 
+def video_bitrate(args, output):
+    command = shlex.split(args.ffprobe) + ['-v', 'error', '-show_entries', 'format=bit_rate', '-of', 'json', str(output)]
+    return int(json.loads(run(command, capture_output=True).stdout)['format']['bit_rate'])
+
+
 def output_color(args, output):
     command = shlex.split(args.ffprobe) + ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
         'stream=color_primaries,color_transfer,color_space', '-of', 'json', str(output)]
@@ -168,16 +180,19 @@ def output_color(args, output):
     return {key: stream.get(key, 'unknown') for key in ('color_primaries', 'color_transfer', 'color_space')}
 
 
-def measure(args, encoder, clip, value, writer):
-    output = args.work / f'{clip.path.stem}.{encoder.name}.{value}.mp4'
-    seconds = encode(args, encoder, clip, value, output)
+def measure(args, encoder, clip, value, writer, bitrate=None):
+    mode = 'pct' if bitrate is not None else 'q'
+    output = args.work / f'{clip.path.stem}.{encoder.name}.{mode}{value}.mp4'
+    seconds = encode(args, encoder, clip, value, output, bitrate)
+    output_bitrate = video_bitrate(args, output)
     size = output.stat().st_size
     metrics = score(args, clip, output)
     color = output_color(args, output)
     if not args.keep:
         output.unlink()
 
-    row = {'clip': clip.path.name, 'encoder': encoder.name, 'value': value, 'bytes': size, 'seconds': round(seconds, 2),
+    row = {'clip': clip.path.name, 'encoder': encoder.name, 'mode': mode, 'value': value, 'bytes': size,
+           'kbps': round(output_bitrate / 1000), 'seconds': round(seconds, 2),
            **{key: round(metric, 4) for key, metric in metrics.items()},
            'color_ok': color == clip.color, 'color': '/'.join(color.values())}
     writer.writerow(row)
@@ -204,6 +219,10 @@ def recommend(rows, encoder):
     return min(passing)[1] if passing else None
 
 
+def setting_label(encoder, row):
+    return f'-b:v {row["value"]}% of x265' if row['mode'] == 'pct' else f'{encoder.quality_option} {row["value"]}'
+
+
 def summary(rows, encoder):
     baseline = {row['clip']: row for row in rows if row['encoder'] == BASELINE.name}
     lines = ['| Clip | Setting | Size vs x265 | Speed vs x265 | VMAF (x265) | VMAF NEG (x265) | PSNR-Y (x265) | SSIM (x265) '
@@ -213,14 +232,15 @@ def summary(rows, encoder):
             continue
         base = baseline[row['clip']]
         lines.append(
-            f'| {row["clip"]} | {encoder.quality_option} {row["value"]} | {row["bytes"] / base["bytes"]:.0%} '
+            f'| {row["clip"]} | {setting_label(encoder, row)} | {row["bytes"] / base["bytes"]:.0%} '
             f'| {base["seconds"] / row["seconds"]:.1f}x | {row["vmaf"]:.2f} ({base["vmaf"]:.2f}) '
             f'| {row["vmaf_neg"]:.2f} ({base["vmaf_neg"]:.2f}) | {row["psnr_y"]:.2f} ({base["psnr_y"]:.2f}) '
             f'| {row["ssim"]:.4f} ({base["ssim"]:.4f}) | {"same as source" if row["color_ok"] else row["color"]} |')
 
     choice = recommend(rows, encoder)
+    label = (f'{choice}% of the x265 bitrate' if rows[-1]['mode'] == 'pct' else f'{encoder.quality_option} {choice}')
     lines.append('')
-    lines.append(f'Recommended: {encoder.quality_option} {choice}' if choice is not None else
+    lines.append(f'Recommended: {label}' if choice is not None else
                  f'No setting stayed within {TOLERANCE} VMAF and VMAF NEG of x265 on every clip.')
     return '\n'.join(lines)
 
@@ -235,15 +255,21 @@ def sweep(args):
 
     args.work.mkdir(parents=True, exist_ok=True)
     csv_path = args.work / f'results-{encoder.name}.csv'
-    fields = ['clip', 'encoder', 'value', 'bytes', 'seconds', 'vmaf', 'vmaf_neg', 'psnr_y', 'ssim', 'color_ok', 'color']
+    fields = ['clip', 'encoder', 'mode', 'value', 'bytes', 'kbps', 'seconds', 'vmaf', 'vmaf_neg', 'psnr_y', 'ssim', 'color_ok', 'color']
     rows = []
     with csv_path.open('w', newline='') as file:
         writer = csv.DictWriter(file, fieldnames=fields)
         writer.writeheader()
         for clip in clips:
-            rows.append(measure(args, BASELINE, clip, BASELINE.sweep[0], writer))
-            for value in values:
-                rows.append(measure(args, encoder, clip, value, writer))
+            base = measure(args, BASELINE, clip, BASELINE.sweep[0], writer)
+            rows.append(base)
+            if args.bitrate_percent:
+                for percent in args.bitrate_percent:
+                    bitrate = base['kbps'] * 1000 * percent // 100
+                    rows.append(measure(args, encoder, clip, percent, writer, bitrate))
+            else:
+                for value in values:
+                    rows.append(measure(args, encoder, clip, value, writer))
             file.flush()
 
     report = args.work / f'summary-{encoder.name}.md'
@@ -294,6 +320,8 @@ def main():
     run_sweep.add_argument('--work', type=Path, required=True)
     run_sweep.add_argument('--encoder', choices=[name for name in ENCODERS if name != BASELINE.name], required=True)
     run_sweep.add_argument('--values', type=int, nargs='+', help='Quality values to try instead of the default sweep')
+    run_sweep.add_argument('--bitrate-percent', type=int, nargs='+',
+                           help='Instead of sweeping quality, encode at these percentages of the x265 bitrate')
     run_sweep.add_argument('--seconds', type=float, help='Only use the first N seconds of each clip')
     run_sweep.add_argument('--extra', default='', help='Extra encoder options, e.g. "-rc_mode QVBR"')
     run_sweep.add_argument('--vaapi-device', default='/dev/dri/renderD128')
