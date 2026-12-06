@@ -42,7 +42,7 @@ UNKNOWN_AUDIO_BITRATE = 0
 #
 # - audio_only: Drop any video in the inputs.
 # - audio_encoder, audio_bitrate: Used when the audio can't be stream-copied. Lossless encoders take no bitrate. A
-#   container that names no encoder uses the configured audio_codec and audio_bitrate.
+#   container that names no encoder uses the chosen audio encoder (audio_encoder or --audio-encoder) and audio_bitrate.
 # - lossless: Copy compatible audio regardless of its bitrate, since re-encoding it can't make it smaller.
 # - audio_copy_codecs, video_copy_codecs: Input codecs that can be stream-copied into the container. None means any.
 #   Keep these deliberately conservative: re-encoding a compatible-but-unlisted codec is preferable to producing an
@@ -61,12 +61,11 @@ class OutputContainer:
     hvc1_tag: bool = False
     ffmpeg_format: str | None = None
 
-    # The encoder and bitrate for audio that can't be stream-copied. A container that names no encoder uses the
-    # configured audio_codec and audio_bitrate.
-    @property
-    def audio_encoding(self):
+    # The encoder and bitrate for audio that can't be stream-copied. A container that names no encoder uses
+    # default_encoder, the chosen audio encoder, and the configured audio_bitrate.
+    def audio_encoding(self, default_encoder):
         if self.audio_encoder is None:
-            return CONFIG.audio_codec, CONFIG.audio_bitrate
+            return default_encoder, CONFIG.audio_bitrate
 
         return self.audio_encoder, self.audio_bitrate
 
@@ -82,7 +81,7 @@ class OutputContainer:
 # Opus gives the best audio quality for its size (128k is transparent for stereo music), AAC is the most widely
 # supported efficient codec, and MP3 plays nearly everywhere.
 OUTPUT_CONTAINERS = {container.extension: container for container in (
-    # Video containers. These use the configured video_codec, audio_codec and audio_bitrate.
+    # Video containers. These use the chosen video and audio encoders, and the configured audio_bitrate.
     OutputContainer('.mp4', audio_copy_codecs={'aac', 'alac'},
         video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'vp9'}, hvc1_tag=True),
     OutputContainer('.mov', audio_copy_codecs={'aac', 'alac'},
@@ -123,6 +122,132 @@ HDR_TRANSFERS = {
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+# A video encoder, chosen with the video_encoder setting or --encoder. Any encoder the user's FFmpeg has can be used.
+# The common ones in VIDEO_ENCODERS have their own quality option and a default quality, since each has its own quality
+# scale. Those defaults and notes come from docs/encode-speed-testing.md, measured in December 2026. Its properties:
+#
+# - quality_option: The FFmpeg option that video_quality sets.
+# - default_quality: Used when video_quality isn't set. Roughly matches libx265 at crf 20. None leaves the quality to the
+#   encoder's own default.
+# - options: Other FFmpeg options, the ones the quality was calibrated with.
+# - cap_bitrate: Cap the bitrate at the source's with -maxrate, so that the quality setting can't balloon the file.
+#   VideoToolbox ignores -q:v when -maxrate is set and switches to bitrate control, so it gets no cap.
+# - upload_pixel_formats: For encoders that take hardware frames (VAAPI), the software formats that are uploaded to the
+#   device. FFmpeg reports only the hardware format for these encoders.
+# - device_example: An example video_encoder_device, for encoders that can be pointed at a GPU. Shown with the encoder
+#   in the template.
+# - default_device: The device to use when video_encoder_device isn't set, for encoders that need one.
+# - device_option: The FFmpeg output option that the device sets, for encoders that take the GPU as one.
+# - template_doc: Describes the quality scale in the configuration file template.
+@dataclass(frozen=True)
+class VideoEncoder:
+    name: str
+    quality_option: str
+    default_quality: int | None
+    template_doc: str
+    options: dict = field(default_factory=dict)
+    cap_bitrate: bool = True
+    upload_pixel_formats: tuple | None = None
+    device_example: str | None = None
+    default_device: str | None = None
+    device_option: str | None = None
+
+    # The encoder for name: a common one with known settings, or another one from the user's FFmpeg. Most software
+    # encoders, such as libx264, libsvtav1 and libvpx-vp9, take -crf, so other encoders get video_quality as -crf.
+    @staticmethod
+    def named(name):
+        if name in VIDEO_ENCODERS:
+            return VIDEO_ENCODERS[name]
+
+        return VideoEncoder(name, quality_option='crf', default_quality=None, template_doc='')
+
+    # The pixel formats this encoder can be given.
+    def pixel_formats(self, ffmpeg_command):
+        if self.upload_pixel_formats is not None:
+            return self.upload_pixel_formats
+
+        return encoder_pixel_formats(ffmpeg_command, self.name)
+
+    # FFmpeg output options for encoding pixel_format video at the given quality on the given device (None for the
+    # encoder's choice), capped at max_bitrate where the encoder honors a cap.
+    def encode_options(self, pixel_format, quality, max_bitrate, device):
+        options = dict(self.options)
+        if quality is not None:
+            options[self.quality_option] = quality
+
+        # Hardware encoders were calibrated with the profile set explicitly. libx265 picks main10 by itself.
+        if self.name != 'libx265' and self.name in VIDEO_ENCODERS and parse_pixel_format(pixel_format)['depth'] == 10:
+            options['profile:v'] = 'main10'
+
+        # The encoder reads frames the filters upload to the device, so it takes no software pixel format.
+        if self.upload_pixel_formats is None:
+            options['pix_fmt'] = pixel_format
+
+        if self.device_option is not None and device is not None:
+            options[self.device_option] = device
+
+        if self.cap_bitrate:
+            options['maxrate'] = max_bitrate
+            options['bufsize'] = 2*max_bitrate
+
+        return options
+
+VIDEO_ENCODERS = {encoder.name: encoder for encoder in (
+    VideoEncoder('libx265', quality_option='crf', default_quality=20,
+        template_doc='libx265: software HEVC, the default. video_quality is the constant rate factor, from 0 to 51; '
+            'lower is better quality and larger files. 20 gave the highest VMAF score on a video directly from an '
+            'iPhone; lower values blew up the size without improving quality.'),
+    # FFmpeg's H.265 guide says x265 at crf 28 looks like x264 at crf 23, which puts x265's 20 at about x264's 15-16.
+    VideoEncoder('libx264', quality_option='crf', default_quality=16,
+        template_doc='libx264: software H.264, for players that can\'t play HEVC. video_quality is the constant rate '
+            'factor, from 0 to 51; lower is better quality and larger files. 16 should roughly match libx265 at 20 '
+            '(estimated from FFmpeg\'s guidance, not measured), with noticeably larger files. It was about 3x as fast '
+            'as libx265 on an M1 Pro. HDR (10-bit) video stays 10-bit, which many devices, including Apple\'s, can\'t '
+            'play as H.264.'),
+    VideoEncoder('hevc_videotoolbox', quality_option='q:v', default_quality=65,
+        options={'prio_speed': 1}, cap_bitrate=False,
+        template_doc='hevc_videotoolbox: Apple hardware HEVC, on macOS. video_quality is -q:v, from 1 to 100; '
+            'higher is better quality and larger files. 65 roughly matches libx265 at 20, with files 234-390% of '
+            'libx265\'s size on iPhone HDR clips (70 was needed for some SDR clips, at 163-214%). It was 6-12x as fast '
+            'as libx265 on an M1 Pro. Its bitrate isn\'t capped at the source\'s, since a cap turns off its quality '
+            'mode.'),
+    # -b:v 0 keeps NVENC's default bitrate target from limiting -cq. The explicit -maxrate (the source's bitrate)
+    # replaces an implicit ceiling of about 17-19 Mbps that NVENC otherwise applied.
+    VideoEncoder('hevc_nvenc', quality_option='cq', default_quality=26,
+        options={'preset': 'p6', 'tune': 'hq', 'rc': 'vbr', 'spatial-aq': 1, 'temporal-aq': 1, 'rc-lookahead': 32,
+            'bf': 3, 'b:v': 0}, device_example='0', device_option='gpu',
+        template_doc='hevc_nvenc: NVIDIA hardware HEVC. video_encoder_device chooses the GPU, numbered from 0; '
+            'without it, NVENC picks. video_quality is -cq, from 1 to 51; lower is better quality and larger files. 26 roughly matches libx265 at 20, with files 107-210% of libx265\'s size on iPhone HDR '
+            'clips. It was 5-10x as fast as libx265 on an RTX 2060 SUPER.'),
+    # On AMD (Mesa radeonsi), the driver encodes with its own VPS/SPS/PPS rather than the ones FFmpeg puts in the
+    # file's hvcC box. An hvc1-tagged file has only the hvcC copies, so it decodes as garbage with no error.
+    # extract_extradata rebuilds hvcC from the headers in the bitstream. See TODO.md.
+    VideoEncoder('hevc_vaapi', quality_option='qp', default_quality=22,
+        options={'rc_mode': 'CQP', 'bsf:v': 'extract_extradata'}, upload_pixel_formats=('nv12', 'p010le'),
+        device_example='/dev/dri/renderD128', default_device='/dev/dri/renderD128',
+        template_doc='hevc_vaapi: VAAPI hardware HEVC on Linux, such as on AMD GPUs. video_encoder_device chooses the '
+            'GPU, by its render node; without it, ffswak uses /dev/dri/renderD128. '
+            'video_quality is -qp, from 0 to 52; lower is better quality and larger files. 22 roughly '
+            'matches libx265 at 20, with files 205-304% of libx265\'s size on iPhone HDR clips (26 was enough for SDR '
+            'clips, at 94-153%). It was 2-6x as fast as libx265 on an AMD Radeon 610M.'),
+)}
+
+# Common audio encoders for video containers, documented in the configuration file template, with an example
+# audio_bitrate. Lossless encoders take no bitrate.
+class AudioEncoderExample(NamedTuple):
+    doc: str
+    bitrate: str | None
+
+AUDIO_ENCODER_EXAMPLES = {
+    'aac': AudioEncoderExample('aac: FFmpeg\'s own AAC encoder, the default. It\'s in every FFmpeg build.', '192k'),
+    'aac_at': AudioEncoderExample('aac_at: Apple\'s AAC encoder, on macOS. It sounds better than aac at the same '
+        'bitrate.', '192k'),
+    'alac': AudioEncoderExample('alac: Apple Lossless. It keeps the audio exactly, in much larger files. It doesn\'t '
+        'use audio_bitrate.', None),
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 class ConfigError(Exception):
     pass
 
@@ -136,6 +261,9 @@ class Config:
     FILENAME = 'config.toml'
     REFERENCE_FILENAME = 'config.default.toml'
     TEMPLATE_WIDTH = 120
+
+    # Settings that were renamed, by their old names. The old names still work, with a warning.
+    RENAMED_SETTINGS = {'video_codec': 'video_encoder', 'crf': 'video_quality', 'audio_codec': 'audio_encoder'}
 
     output_dir: str = field(default='.', metadata=dict(
         doc='Output directory for generated filenames, used when -O is not given. "." is the current directory, and '
@@ -177,15 +305,30 @@ class Config:
             '.cube file doesn\'t record this, so check the LUT\'s documentation. ffswak warns when a clip doesn\'t '
             'match.'))
 
-    video_codec: str = field(default='libx265', metadata=dict(
-        doc='Video encoder.'))
-    crf: int = field(default=20, metadata=dict(
-        doc='Video quality (constant rate factor). 20 gave the highest VMAF score on a video directly from an '
-            'iPhone; lower values blew up the size without improving quality.'))
-    audio_codec: str = field(default='aac', metadata=dict(
-        doc='Audio encoder for video containers and .m4a.'))
+    video_encoder: str = field(default='libx265', metadata=dict(
+        doc='Default for --encoder, the video encoder, and video_quality, its quality setting. Each encoder has its '
+            'own quality scale, so to change them, uncomment one of the pairs below. These are common examples: '
+            'which encoders you can use depends on your FFmpeg build ("ffmpeg -encoders" lists them), and any of them '
+            'works here. Without video_quality, the examples use the value shown, which roughly matches libx265 at '
+            '20, and other encoders use their own default. Other encoders get video_quality as -crf, which most '
+            'software encoders, such as libx264 and libsvtav1, take. video_quality applies only to this encoder, so '
+            '--encoder with another one uses that one\'s default. ffswak stops with FFmpeg\'s error if the encoder '
+            'isn\'t available or rejects the quality. Sizes and speeds are from 1080p test clips in December 2026; '
+            'see https://github.com/coppit/ffswak/blob/main/docs/encode-speed-testing.md',
+        template_examples=lambda: Config.encoder_examples()))
+    video_quality: int | None = field(default=None, metadata=dict(
+        doc='Quality for video_encoder, in its own scale.', in_template=False))
+    video_encoder_device: str = field(default='', metadata=dict(
+        doc='The GPU for video_encoder, in its own form. "" leaves the choice to the encoder.', in_template=False))
+    audio_encoder: str = field(default='aac', metadata=dict(
+        doc='Default for --audio-encoder, the audio encoder for video containers and .m4a. The other audio-only '
+            'containers have their own encoders. These are common examples: which encoders you can use depends on '
+            'your FFmpeg build ("ffmpeg -encoders" lists them), and any of them works here if the container can hold '
+            'its audio. ffswak stops with FFmpeg\'s error if the encoder isn\'t available. audio_bitrate applies to '
+            'any lossy encoder.',
+        template_examples=lambda: Config.audio_encoder_examples()))
     audio_bitrate: str = field(default='192k', metadata=dict(
-        doc='Audio bitrate for audio_codec.'))
+        doc='Audio bitrate for audio_encoder. Lossless encoders, such as alac, ignore it.', in_template=False))
 
     preserved_metadata_keys: list[str] = field(default_factory=lambda: [
         'title', 'artist', 'author', 'album', 'album_artist', 'genre', 'composer', 'copyright', 'description',
@@ -208,6 +351,22 @@ class Config:
     @property
     def output_container_extension(self):
         return '.' + self.output_extension.lower().removeprefix('.')
+
+    # The quality to use with the named encoder. video_quality is in video_encoder's scale, so another encoder, chosen
+    # with --encoder, uses its own default.
+    def quality_for(self, encoder_name):
+        if encoder_name == self.video_encoder and self.video_quality is not None:
+            return self.video_quality
+
+        return VideoEncoder.named(encoder_name).default_quality
+
+    # The device to use with the named encoder, or None for the encoder's own choice. Like video_quality,
+    # video_encoder_device is in video_encoder's form, so another encoder, chosen with --encoder, uses its own default.
+    def device_for(self, encoder_name):
+        if encoder_name == self.video_encoder and self.video_encoder_device != '':
+            return self.video_encoder_device
+
+        return VideoEncoder.named(encoder_name).default_device
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -246,6 +405,17 @@ class Config:
 
         config_fields = {config_field.name: config_field for config_field in fields(cls)}
 
+        for old_name, new_name in cls.RENAMED_SETTINGS.items():
+            if old_name not in settings:
+                continue
+
+            if new_name in settings:
+                raise ConfigError(f'{path} sets both {new_name} and {old_name}, its old name. Remove {old_name}.')
+
+            warn_once(f'[yellow1]WARNING[/]: The {old_name} setting in {escape(str(path))} is now called {new_name}. '
+                'Rename it, since the old name may stop working in a future version.')
+            settings[new_name] = settings.pop(old_name)
+
         for name, value in settings.items():
             if name not in config_fields:
                 raise ConfigError(f'Unknown setting {name!r} in {path}. Known settings: {", ".join(config_fields)}')
@@ -279,13 +449,16 @@ class Config:
             valid = False
         elif expected is float:
             valid = isinstance(value, (int, float))
+        elif expected == int | None:
+            valid = isinstance(value, int)
         elif expected == list[str]:
             valid = isinstance(value, list) and all(isinstance(item, str) for item in value)
         else:
             valid = isinstance(value, expected)
 
         if not valid:
-            description = {int: 'a whole number', float: 'a number', str: 'a quoted string'}.get(expected,
+            description = {int: 'a whole number', int | None: 'a whole number', float: 'a number',
+                str: 'a quoted string'}.get(expected,
                 'a list of quoted strings')
             raise ConfigError(f'{config_field.name} in {path} must be {description}, not {value!r}')
 
@@ -324,16 +497,67 @@ class Config:
                 'any future changes to the built-in defaults. Command-line options override these settings. ' \
                 f'{cls.REFERENCE_FILENAME} in this directory always shows the current defaults and settings.'
 
-        lines = textwrap.wrap(introduction, width=cls.TEMPLATE_WIDTH, initial_indent='# ', subsequent_indent='# ')
+        lines = cls._template_comment(introduction)
 
         for config_field in fields(cls):
+            metadata = config_field.metadata
+
+            # Documented along with another setting
+            if not metadata.get('in_template', True):
+                continue
+
             lines.append('')
-            lines += textwrap.wrap(config_field.metadata['doc'], width=cls.TEMPLATE_WIDTH, initial_indent='# ',
-                subsequent_indent='# ')
-            setting = f'{config_field.name} = {cls._toml_value(getattr(defaults, config_field.name))}'
-            lines += [f'# {line}' for line in setting.split('\n')]
+            lines += cls._template_comment(metadata['doc'])
+
+            if 'template_examples' in metadata:
+                lines += metadata['template_examples']()
+            else:
+                setting = f'{config_field.name} = {cls._toml_value(getattr(defaults, config_field.name))}'
+                lines += [f'# {line}' for line in setting.split('\n')]
 
         return '\n'.join(lines) + '\n'
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    @classmethod
+    def _template_comment(cls, text):
+        return textwrap.wrap(text, width=cls.TEMPLATE_WIDTH, initial_indent='# ', subsequent_indent='# ',
+            break_long_words=False, break_on_hyphens=False)
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # A commented-out video_encoder and video_quality pair for each encoder, for the user to uncomment one. Encoders
+    # that can be pointed at a GPU also show that setting.
+    @classmethod
+    def encoder_examples(cls):
+        lines = []
+
+        for encoder in VIDEO_ENCODERS.values():
+            lines.append('')
+            lines += cls._template_comment(encoder.template_doc)
+            lines += [f'# video_encoder = {cls._toml_value(encoder.name)}',
+                f'# video_quality = {encoder.default_quality}']
+            if encoder.device_example is not None:
+                lines.append(f'# video_encoder_device = {cls._toml_value(encoder.device_example)}')
+
+        return lines
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # A commented-out audio_encoder and audio_bitrate pair for each common audio encoder, for the user to uncomment one.
+    # Lossless encoders have no bitrate.
+    @classmethod
+    def audio_encoder_examples(cls):
+        lines = []
+
+        for name, example in AUDIO_ENCODER_EXAMPLES.items():
+            lines.append('')
+            lines += cls._template_comment(example.doc)
+            lines.append(f'# audio_encoder = {cls._toml_value(name)}')
+            if example.bitrate is not None:
+                lines.append(f'# audio_bitrate = {cls._toml_value(example.bitrate)}')
+
+        return lines
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -711,7 +935,9 @@ def dprint(*args, **kwargs):
 
 # The output, as the sequence of clips that make it up. The output can be a video or audio-only.
 class Timeline(list):
-    def __init__(self, output_dir, requested_output_file, dimensions_limit, frame_rate_limit):
+    # The encoders default to the configured video_encoder and audio_encoder.
+    def __init__(self, output_dir, requested_output_file, dimensions_limit, frame_rate_limit, encoder_name=None,
+            audio_encoder=None):
         # "-o mp3" chooses only the container, and the filename is still generated.
         self._requested_container_extension = container_extension_only(requested_output_file)
         if self._requested_container_extension is not None:
@@ -725,6 +951,13 @@ class Timeline(list):
         self._output_file = None
         self.dimensions_limit = dimensions_limit
         self.frame_rate_limit = frame_rate_limit
+
+        if encoder_name is None:
+            encoder_name = CONFIG.video_encoder
+        self.video_encoder = VideoEncoder.named(encoder_name)
+        self.video_quality = CONFIG.quality_for(encoder_name)
+        self.video_encoder_device = CONFIG.device_for(encoder_name)
+        self.audio_encoder = audio_encoder if audio_encoder is not None else CONFIG.audio_encoder
 
         self.clips_adjusted = False
         self.output_dims = None
@@ -1092,7 +1325,7 @@ class Timeline(list):
             else:
                 output_format = f"{family}{max_sub}p{max_depth}{endian}"
 
-        supported_pixel_formats = encoder_pixel_formats(CONFIG.ffmpeg, CONFIG.video_codec)
+        supported_pixel_formats = self.video_encoder.pixel_formats(CONFIG.ffmpeg)
 
         if output_format in supported_pixel_formats:
             return output_format
@@ -1116,7 +1349,7 @@ class Timeline(list):
             candidates = [candidate for candidate in parsed_candidates if candidate[1]['family'] == 'yuv']
 
         if not candidates:
-            sys.exit(f'Cannot select a pixel format for encoder {CONFIG.video_codec!r}: '
+            sys.exit(f'Cannot select a pixel format for encoder {self.video_encoder.name!r}: '
                 f'no compatible format recognized by ffswak for {output_format}.')
 
         # Sort the candidates and choose the best. The sort order first avoids chroma downsampling, then avoids
@@ -1148,7 +1381,7 @@ class Timeline(list):
             else:
                 loss_description = ', '.join(losses[:-1]) + f', and {losses[-1]}'
 
-            warn_once(f'[yellow1]WARNING[/]: {CONFIG.video_codec} cannot encode {computed_format["output_format"]}. '
+            warn_once(f'[yellow1]WARNING[/]: {self.video_encoder.name} cannot encode {computed_format["output_format"]}. '
                 f'Using {output_format}, which may {loss_description}.')
 
         return output_format
@@ -1673,6 +1906,19 @@ def encoder_has_dolby_vision_option(ffmpeg_command, encoder):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+# The codec an encoder produces, such as "hevc" for libx265.
+def encoder_codec(ffmpeg_command, encoder):
+    encoders = available_encoders(ffmpeg_command)
+
+    if encoder not in encoders:
+        eprint(f'[red]Error[/]: FFmpeg has no {escape(encoder)} encoder. "ffmpeg -encoders" lists the ones it has.')
+        sys.exit(1)
+
+    return encoders[encoder]
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The encoders FFmpeg has, mapped to the codecs they produce.
 @lru_cache
 def available_encoders(ffmpeg_command):
     command = [ffmpeg_command, '-hide_banner', '-encoders']
@@ -1682,9 +1928,15 @@ def available_encoders(ffmpeg_command):
     except (OSError, subprocess.SubprocessError) as error:
         sys.exit(f'Cannot list FFmpeg encoders: {error}')
 
-    # Encoder lines look like " A....D libmp3lame           libmp3lame MP3 (MPEG audio layer 3) (codec mp3)"
-    return {fields[1] for line in result.stdout.splitlines()
-        if len(fields := line.split()) >= 2 and re.fullmatch(r'[VAS][A-Z.]{5}', fields[0])}
+    # Encoder lines look like " A....D libmp3lame           libmp3lame MP3 (MPEG audio layer 3) (codec mp3)". An encoder
+    # without "(codec ...)" is named after its codec, such as " V....D mpeg4                MPEG-4 part 2".
+    encoders = {}
+    for line in result.stdout.splitlines():
+        if len(fields := line.split()) >= 2 and re.fullmatch(r'[VAS][A-Z.]{5}', fields[0]):
+            match = re.search(r'\(codec (\S+)\)\s*$', line)
+            encoders[fields[1]] = match.group(1) if match else fields[1]
+
+    return encoders
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -1831,6 +2083,14 @@ def global_options_parser():
     global_group.add_argument('-D', '--dimensions-limit', type=dimensions_type, default=CONFIG.max_dimensions,
         help='Maximum dimensions. .5 means 50%% as wide and tall; .5,1 means half as wide, full height; '
           '16:9 means the largest possible video with that aspect ratio; 1280x720 means exactly that size')
+    global_group.add_argument('--encoder', default=CONFIG.video_encoder,
+        help='Video encoder, such as libx265, hevc_videotoolbox, hevc_nvenc or hevc_vaapi. It uses video_quality from '
+            'the configuration file if it\'s the configured video_encoder. Otherwise the common encoders use a '
+            'quality that roughly matches libx265 at 20, and others use their own default. The configuration file '
+            'documents the common encoders. Default: %(default)s')
+    global_group.add_argument('--audio-encoder', default=CONFIG.audio_encoder,
+        help='Audio encoder for video containers and .m4a, such as aac, aac_at (macOS) or alac (lossless). '
+            'Default: %(default)s')
     global_group.add_argument('-o', '--output-file',
         help='Output file. The extension chooses the container: .mp4, .mov, .m4v or .mkv for video, or .m4a, .mp3, '
         '.opus, .flac or .wav for audio only (any video is dropped). An extension alone, such as "-o mp3", chooses '
@@ -2306,7 +2566,7 @@ def parse_arguments():
     validate_output_extension(global_parser, global_args.output_file)
 
     timeline = Timeline(global_args.output_dir, global_args.output_file, global_args.dimensions_limit,
-        global_args.frame_rate_limit)
+        global_args.frame_rate_limit, global_args.encoder, global_args.audio_encoder)
 
     dprint(f'Parsing remaining arguments {clips_argv}')
 
@@ -2979,6 +3239,10 @@ def build_video_encode_command(timeline):
 
         f_previous_video = f_video
 
+    # Encoders that take hardware frames get the video uploaded to the device, in the pixel format chosen for it.
+    if timeline.video_encoder.upload_pixel_formats is not None:
+        f_previous_video = f_previous_video.filter('format', pix_fmts=timeline.max_pixel_format).filter('hwupload')
+
     return f_previous_video
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -3081,6 +3345,7 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
         return None
 
     named_params = {}
+    uploads_video = False
 
     if f_previous_video is not None:
         if copy_video and timeline.can_copy_video:
@@ -3089,25 +3354,22 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
             named_params['vcodec'] = 'copy'
             named_params['strict'] = 'unofficial'
         else:
-            # The default CRF of 20 gave the highest VMAF score on a video directly from my iPhone. Any lower and the
-            # size blew up without improving quality. ffmpeg -i original.mov -i encoded.mov -lavfi libvmaf -f null
-            # The best I could do was 83. I'm not sure why.
-            named_params['vcodec'] = CONFIG.video_codec
-            named_params['pix_fmt'] = timeline.max_pixel_format
-            named_params['crf'] = CONFIG.crf
-
-            # Ensure we don't "over-quality" videos with the CRF above, ballooning the file size needlessly.
-            named_params['maxrate'] = timeline.max_video_bitrate
-            named_params['bufsize'] = 2*timeline.max_video_bitrate
+            # The encoder's options cap the bitrate at the source's where the encoder allows it, so that the
+            # quality setting doesn't "over-quality" videos, ballooning the file size needlessly.
+            encoder = timeline.video_encoder
+            named_params['vcodec'] = encoder.name
+            named_params.update(encoder.encode_options(timeline.max_pixel_format, timeline.video_quality,
+                timeline.max_video_bitrate, timeline.video_encoder_device))
+            uploads_video = encoder.upload_pixel_formats is not None
 
             # Needed for thumbnails to work on Mac
-            if timeline.output_container.hvc1_tag:
+            if timeline.output_container.hvc1_tag and encoder_codec(CONFIG.ffmpeg, encoder.name) == 'hevc':
                 named_params['tag:v'] = 'hvc1'
 
             # iPhone HDR video also carries Dolby Vision metadata, which describes the colors before grading. Players
             # that use it would undo the LUT's look, so leave it out and keep the plain HLG or PQ video.
             if any(clip.lut is not None for clip in timeline) and \
-                    encoder_has_dolby_vision_option(CONFIG.ffmpeg, CONFIG.video_codec):
+                    encoder_has_dolby_vision_option(CONFIG.ffmpeg, encoder.name):
                 named_params['dolbyvision'] = 0
 
             # Helps prevent failures with some malformed input videos
@@ -3118,7 +3380,7 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
             named_params['acodec'] = 'copy'
         else:
             container = timeline.output_container
-            audio_encoder, audio_bitrate = container.audio_encoding
+            audio_encoder, audio_bitrate = container.audio_encoding(timeline.audio_encoder)
             require_encoder(audio_encoder, container.extension)
             named_params['acodec'] = audio_encoder
             if audio_bitrate is not None:
@@ -3127,7 +3389,13 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
     if timeline.output_container.ffmpeg_format is not None:
         named_params['format'] = timeline.output_container.ffmpeg_format
 
-    return ffmpeg.output(*input_streams, timeline.output_file, **named_params)
+    f_output = ffmpeg.output(*input_streams, timeline.output_file, **named_params)
+
+    # The hwupload filter added by build_video_encode_command uploads to this device. Only VAAPI uploads.
+    if uploads_video:
+        f_output = f_output.global_args('-vaapi_device', timeline.video_encoder_device)
+
+    return f_output
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -4021,7 +4289,7 @@ def check_dynamic_range(timeline):
     output_format = timeline.max_pixel_format
     if parse_pixel_format(output_format)['depth'] < 10:
         warn_once(f'[yellow1]WARNING[/]: The output will be {output_format}, which has too few bits for HDR video, '
-            f'so it will show banding. Use a video_codec that supports 10-bit video, such as libx265.')
+            f'so it will show banding. Use a video_encoder that supports 10-bit video, such as libx265.')
 
 #-----------------------------------------------------------------------------------------------------------------------
 

@@ -81,8 +81,13 @@ uses its built-in default. To change a setting, uncomment it and edit its value:
 
 ```toml
 output_dir = "~/Movies"
-crf = 22
+video_quality = 22
 ```
+
+The video encoder defaults to libx265 (software HEVC). The file has a commented-out `video_encoder` and
+`video_quality` pair for each supported hardware encoder (Apple VideoToolbox, NVIDIA NVENC and VAAPI), with notes on
+their quality scales, speed and file size. Uncomment one pair to use it, or use `--encoder` to choose an encoder for
+one run.
 
 Settings left commented out follow any future changes to the built-in defaults. Your file isn't updated when the
 defaults change or settings are added, so ffswak keeps a read-only `config.default.toml` beside it that always shows the
