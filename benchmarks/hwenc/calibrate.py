@@ -150,10 +150,12 @@ def encode(args, encoder, clip, value, output, bitrate=None):
 
 def score(args, clip, output):
     log = output.with_suffix('.vmaf.json')
+    # Filtergraph syntax treats backslashes and colons specially, which Windows paths contain.
+    log_path = log.as_posix().replace(':', '\\:')
     pixel_format = 'yuv420p10le' if clip.ten_bit else 'yuv420p'
     # The quotes keep the filtergraph parser from consuming the \\: escapes meant for libvmaf's own option parser.
     vmaf = (f"libvmaf=model='version=vmaf_v0.6.1\\:name=vmaf|version=vmaf_v0.6.1neg\\:name=vmaf_neg'"
-            f":feature='name=psnr|name=float_ssim':log_fmt=json:log_path={log}:n_threads={args.threads}")
+            f":feature='name=psnr|name=float_ssim':log_fmt=json:log_path={log_path}:n_threads={args.threads}")
     graph = (f'[0:v]format={pixel_format},setpts=PTS-STARTPTS[distorted];'
              f'[1:v]format={pixel_format},setpts=PTS-STARTPTS[reference];[distorted][reference]{vmaf}')
     command = shlex.split(args.ffmpeg) + ['-hide_banner', '-v', 'error', '-i', str(output)]
