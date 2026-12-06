@@ -86,7 +86,7 @@ def test_template_documents_every_setting_without_setting_any(app):
 
     # Uncommenting every setting reproduces the built-in defaults exactly. The encoder examples are alternatives, so
     # they're left out here.
-    uncommented = re.sub(r'^# (?=[a-z_]+ = |    "|\])(?!video_encoder|video_quality|audio_encoder|audio_bitrate)', '', template,
+    uncommented = re.sub(r'^# (?=[a-z_]+ = |    "|\])(?!video_encoder|video_quality|audio_encoder|audio_bitrate|video_encoder_device)', '', template,
         flags=re.MULTILINE)
     assert app.Config(**tomllib.loads(uncommented)) == app.Config()
 
@@ -114,6 +114,13 @@ def test_video_quality_applies_only_to_the_configured_encoder(app):
     # Other encoders use their own default quality, unless video_quality is set for them.
     assert config.quality_for('libsvtav1') is None
     assert app.Config(video_encoder='libsvtav1', video_quality=30).quality_for('libsvtav1') == 30
+
+
+def test_video_encoder_device_applies_only_to_the_configured_encoder(app):
+    config = app.Config(video_encoder='hevc_nvenc', video_encoder_device='1')
+    assert config.device_for('hevc_nvenc') == '1'
+    assert config.device_for('hevc_vaapi') == '/dev/dri/renderD128'
+    assert app.Config(video_encoder='hevc_nvenc').device_for('hevc_nvenc') is None
 
 
 def test_template_is_written_once_and_never_replaced(app, tmp_path):

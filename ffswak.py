@@ -134,8 +134,10 @@ HDR_TRANSFERS = {
 #   VideoToolbox ignores -q:v when -maxrate is set and switches to bitrate control, so it gets no cap.
 # - upload_pixel_formats: For encoders that take hardware frames (VAAPI), the software formats that are uploaded to the
 #   device. FFmpeg reports only the hardware format for these encoders.
-# - device_setting: The Config setting that chooses the GPU, shown with the encoder in the template.
-# - device_option: The FFmpeg output option that device_setting sets, for encoders that take the GPU as one.
+# - device_example: An example video_encoder_device, for encoders that can be pointed at a GPU. Shown with the encoder
+#   in the template.
+# - default_device: The device to use when video_encoder_device isn't set, for encoders that need one.
+# - device_option: The FFmpeg output option that the device sets, for encoders that take the GPU as one.
 # - template_doc: Describes the quality scale in the configuration file template.
 @dataclass(frozen=True)
 class VideoEncoder:
@@ -146,7 +148,8 @@ class VideoEncoder:
     options: dict = field(default_factory=dict)
     cap_bitrate: bool = True
     upload_pixel_formats: tuple | None = None
-    device_setting: str | None = None
+    device_example: str | None = None
+    default_device: str | None = None
     device_option: str | None = None
 
     # The encoder for name: a common one with known settings, or another one from the user's FFmpeg. Most software
@@ -165,9 +168,9 @@ class VideoEncoder:
 
         return encoder_pixel_formats(ffmpeg_command, self.name)
 
-    # FFmpeg output options for encoding pixel_format video at the given quality, capped at max_bitrate where the
-    # encoder honors a cap.
-    def encode_options(self, pixel_format, quality, max_bitrate):
+    # FFmpeg output options for encoding pixel_format video at the given quality on the given device (None for the
+    # encoder's choice), capped at max_bitrate where the encoder honors a cap.
+    def encode_options(self, pixel_format, quality, max_bitrate, device):
         options = dict(self.options)
         if quality is not None:
             options[self.quality_option] = quality
@@ -180,8 +183,8 @@ class VideoEncoder:
         if self.upload_pixel_formats is None:
             options['pix_fmt'] = pixel_format
 
-        if self.device_option is not None:
-            options[self.device_option] = getattr(CONFIG, self.device_setting)
+        if self.device_option is not None and device is not None:
+            options[self.device_option] = device
 
         if self.cap_bitrate:
             options['maxrate'] = max_bitrate
@@ -212,17 +215,18 @@ VIDEO_ENCODERS = {encoder.name: encoder for encoder in (
     # replaces an implicit ceiling of about 17-19 Mbps that NVENC otherwise applied.
     VideoEncoder('hevc_nvenc', quality_option='cq', default_quality=26,
         options={'preset': 'p6', 'tune': 'hq', 'rc': 'vbr', 'spatial-aq': 1, 'temporal-aq': 1, 'rc-lookahead': 32,
-            'bf': 3, 'b:v': 0}, device_setting='nvenc_gpu', device_option='gpu',
-        template_doc='hevc_nvenc: NVIDIA hardware HEVC. nvenc_gpu chooses the GPU, numbered from 0; -1 lets NVENC '
-            'pick. video_quality is -cq, from 1 to 51; lower is better quality and larger files. 26 roughly matches libx265 at 20, with files 107-210% of libx265\'s size on iPhone HDR '
+            'bf': 3, 'b:v': 0}, device_example='0', device_option='gpu',
+        template_doc='hevc_nvenc: NVIDIA hardware HEVC. video_encoder_device chooses the GPU, numbered from 0; '
+            'without it, NVENC picks. video_quality is -cq, from 1 to 51; lower is better quality and larger files. 26 roughly matches libx265 at 20, with files 107-210% of libx265\'s size on iPhone HDR '
             'clips. It was 5-10x as fast as libx265 on an RTX 2060 SUPER.'),
     # On AMD (Mesa radeonsi), the driver encodes with its own VPS/SPS/PPS rather than the ones FFmpeg puts in the
     # file's hvcC box. An hvc1-tagged file has only the hvcC copies, so it decodes as garbage with no error.
     # extract_extradata rebuilds hvcC from the headers in the bitstream. See TODO.md.
     VideoEncoder('hevc_vaapi', quality_option='qp', default_quality=22,
         options={'rc_mode': 'CQP', 'bsf:v': 'extract_extradata'}, upload_pixel_formats=('nv12', 'p010le'),
-        device_setting='vaapi_device',
-        template_doc='hevc_vaapi: VAAPI hardware HEVC on Linux, such as on AMD GPUs. vaapi_device chooses the GPU. '
+        device_example='/dev/dri/renderD128', default_device='/dev/dri/renderD128',
+        template_doc='hevc_vaapi: VAAPI hardware HEVC on Linux, such as on AMD GPUs. video_encoder_device chooses the '
+            'GPU, by its render node; without it, ffswak uses /dev/dri/renderD128. '
             'video_quality is -qp, from 0 to 52; lower is better quality and larger files. 22 roughly '
             'matches libx265 at 20, with files 205-304% of libx265\'s size on iPhone HDR clips (26 was enough for SDR '
             'clips, at 94-153%). It was 2-6x as fast as libx265 on an AMD Radeon 610M.'),
@@ -314,10 +318,8 @@ class Config:
         template_examples=lambda: Config.encoder_examples()))
     video_quality: int | None = field(default=None, metadata=dict(
         doc='Quality for video_encoder, in its own scale.', in_template=False))
-    vaapi_device: str = field(default='/dev/dri/renderD128', metadata=dict(
-        doc='The GPU that hevc_vaapi uses.', in_template=False))
-    nvenc_gpu: int = field(default=-1, metadata=dict(
-        doc='The GPU that hevc_nvenc uses, numbered from 0. -1 lets NVENC pick.', in_template=False))
+    video_encoder_device: str = field(default='', metadata=dict(
+        doc='The GPU for video_encoder, in its own form. "" leaves the choice to the encoder.', in_template=False))
     audio_encoder: str = field(default='aac', metadata=dict(
         doc='Default for --audio-encoder, the audio encoder for video containers and .m4a. The other audio-only '
             'containers have their own encoders. These are common examples: which encoders you can use depends on '
@@ -357,6 +359,14 @@ class Config:
             return self.video_quality
 
         return VideoEncoder.named(encoder_name).default_quality
+
+    # The device to use with the named encoder, or None for the encoder's own choice. Like video_quality,
+    # video_encoder_device is in video_encoder's form, so another encoder, chosen with --encoder, uses its own default.
+    def device_for(self, encoder_name):
+        if encoder_name == self.video_encoder and self.video_encoder_device != '':
+            return self.video_encoder_device
+
+        return VideoEncoder.named(encoder_name).default_device
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -522,16 +532,13 @@ class Config:
     def encoder_examples(cls):
         lines = []
 
-        defaults = cls()
-
         for encoder in VIDEO_ENCODERS.values():
             lines.append('')
             lines += cls._template_comment(encoder.template_doc)
             lines += [f'# video_encoder = {cls._toml_value(encoder.name)}',
                 f'# video_quality = {encoder.default_quality}']
-            if encoder.device_setting is not None:
-                default = cls._toml_value(getattr(defaults, encoder.device_setting))
-                lines.append(f'# {encoder.device_setting} = {default}')
+            if encoder.device_example is not None:
+                lines.append(f'# video_encoder_device = {cls._toml_value(encoder.device_example)}')
 
         return lines
 
@@ -949,6 +956,7 @@ class Timeline(list):
             encoder_name = CONFIG.video_encoder
         self.video_encoder = VideoEncoder.named(encoder_name)
         self.video_quality = CONFIG.quality_for(encoder_name)
+        self.video_encoder_device = CONFIG.device_for(encoder_name)
         self.audio_encoder = audio_encoder if audio_encoder is not None else CONFIG.audio_encoder
 
         self.clips_adjusted = False
@@ -3351,7 +3359,7 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
             encoder = timeline.video_encoder
             named_params['vcodec'] = encoder.name
             named_params.update(encoder.encode_options(timeline.max_pixel_format, timeline.video_quality,
-                timeline.max_video_bitrate))
+                timeline.max_video_bitrate, timeline.video_encoder_device))
             uploads_video = encoder.upload_pixel_formats is not None
 
             # Needed for thumbnails to work on Mac
@@ -3385,7 +3393,7 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
 
     # The hwupload filter added by build_video_encode_command uploads to this device. Only VAAPI uploads.
     if uploads_video:
-        f_output = f_output.global_args('-vaapi_device', CONFIG.vaapi_device)
+        f_output = f_output.global_args('-vaapi_device', timeline.video_encoder_device)
 
     return f_output
 
