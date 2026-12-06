@@ -16,5 +16,6 @@ the headers in the bitstream and gives a conformant `hvc1` file.
 Found with FFmpeg 9.0.2 and Mesa 26.2.4 on a Radeon 610M, December 2026. Details are in the AMD VAAPI notes in
 `docs/encode-speed-testing.md`.
 
-- [ ] File a Mesa issue (https://gitlab.freedesktop.org/mesa/mesa/-/issues) and link it here.
+Reported to Mesa as https://gitlab.freedesktop.org/mesa/mesa/-/work_items/17159 (December 2026).
+
 - [ ] Once a fixed Mesa is common, remove the `extract_extradata` option from `hevc_vaapi`.
