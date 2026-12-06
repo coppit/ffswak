@@ -77,8 +77,7 @@ class Encoder:
             options = ['-profile:v', profile, '-pix_fmt', hw_format, '-prio_speed', '1']
         elif self.name == 'nvenc':
             options = ['-profile:v', profile, '-pix_fmt', hw_format, '-preset', 'p6', '-tune', 'hq', '-rc', 'vbr',
-                       '-spatial-aq', '1', '-temporal-aq', '1', '-rc-lookahead', '32', '-bf', '3',
-                       '-b_ref_mode', 'middle']
+                       '-spatial-aq', '1', '-temporal-aq', '1', '-rc-lookahead', '32', '-bf', '3']
         elif self.name == 'qsv':
             options = ['-profile:v', profile, '-pix_fmt', hw_format, '-preset', 'slower', '-look_ahead_depth', '40',
                        '-extbrc', '1']
