@@ -140,7 +140,9 @@ def encode(args, encoder, clip, value, output, bitrate=None):
         command += ['-t', str(args.seconds)]
     if encoder.upload:
         command += ['-vf', f'format={"p010" if clip.ten_bit else "nv12"},hwupload']
-    command += encoder.options(clip, value, args, bitrate) + ['-tag:v', 'hvc1', str(output)]
+    # hevc_vaapi output tagged hvc1 in the same step decodes as garbage, so VAAPI keeps the default hev1 tag.
+    tag = [] if encoder.upload else ['-tag:v', 'hvc1']
+    command += encoder.options(clip, value, args, bitrate) + tag + [str(output)]
 
     start = time.monotonic()
     run(command)
