@@ -1,18 +1,20 @@
 # TODO
 
-## Drop the separate hvc1 tagging step for hevc_vaapi
+## Report the radeonsi hevc_vaapi header mismatch, and drop the workaround once it's fixed
 
-`hevc_vaapi` output tagged `hvc1` in the same ffmpeg command decodes as garbage (PSNR about 8) with no decoder error,
-while the default `hev1` tag is fine and remuxing that file to `hvc1` afterwards also works. ffswak works around it
-with `tag_video_hvc1()`, a stream copy after the encode (see `VideoEncoder.hvc1_tag_while_encoding`).
+On AMD GPUs (Mesa radeonsi), `hevc_vaapi` output tagged `hvc1` decodes as garbage (PSNR about 7 dB) with no decoder
+error, in .mp4 and .mov, 8-bit and 10-bit, with any rate control. The `hev1` tag is fine.
 
-Found with FFmpeg 9.0.2 on an AMD Radeon 610M (Mesa 26.2 radeonsi), December 2026. See the AMD VAAPI notes in
-`docs/encode-speed-testing.md`. It looks like an FFmpeg bug (in `hevc_vaapi` or the MP4 muxer), but the cause isn't
-confirmed and no matching FFmpeg ticket was found.
+Cause: FFmpeg logs "All wanted packed headers available", but the driver encodes with its own VPS/SPS/PPS instead of the
+packed headers FFmpeg supplies. FFmpeg builds the `hvcC` box from its own copies, so the two disagree (SPS
+`max_transform_hierarchy_depth` 0 vs 4, PPS `init_qp_minus26` -4 vs 0, and others). With `hev1`, the in-band headers
+win. With `hvc1`, the muxer drops them, leaving only the mismatched `hvcC` copies.
 
-Next steps:
+Workaround: ffswak adds `-bsf:v extract_extradata` for `hevc_vaapi` (see `VIDEO_ENCODERS`), which rebuilds `hvcC` from
+the headers in the bitstream and gives a conformant `hvc1` file.
 
-- Reduce it to a minimal command (a few frames of `testsrc2`, 8-bit and 10-bit) and check a newer FFmpeg.
-- Compare the `hvcC` box and the in-band parameter sets of the broken and working files to find the cause.
-- If it's still there, file a ticket at https://trac.ffmpeg.org with the commands and sample files.
-- Once a fixed FFmpeg is common, set `hvc1_tag_while_encoding` back to the default and remove `tag_video_hvc1()`.
+Found with FFmpeg 9.0.2 and Mesa 26.2.4 on a Radeon 610M, December 2026. Details are in the AMD VAAPI notes in
+`docs/encode-speed-testing.md`.
+
+- [ ] File a Mesa issue (https://gitlab.freedesktop.org/mesa/mesa/-/issues) and link it here.
+- [ ] Once a fixed Mesa is common, remove the `extract_extradata` option from `hevc_vaapi`.

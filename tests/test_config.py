@@ -59,7 +59,6 @@ def test_whole_numbers_are_accepted_for_decimal_settings(app, tmp_path):
     ('video_quality = true', 'video_quality .* must be a whole number'),
     ('copy_threshold = "2"', 'copy_threshold .* must be a number'),
     ('video_encoder = 265', 'video_encoder .* must be a quoted string'),
-    ('video_encoder = "libx264"', "video_encoder 'libx264' .* is not supported"),
     ('video_encoder = "libx265"\nvideo_codec = "libx265"', 'sets both video_encoder and video_codec'),
     ('preserved_metadata_keys = "title"', 'preserved_metadata_keys .* must be a list of quoted strings'),
     ('preserved_metadata_keys = ["title", 1]', 'preserved_metadata_keys .* must be a list of quoted strings'),
@@ -87,7 +86,7 @@ def test_template_documents_every_setting_without_setting_any(app):
 
     # Uncommenting every setting reproduces the built-in defaults exactly. The encoder examples are alternatives, so
     # they're left out here.
-    uncommented = re.sub(r'^# (?=[a-z_]+ = |    "|\])(?!video_encoder|video_quality)', '', template,
+    uncommented = re.sub(r'^# (?=[a-z_]+ = |    "|\])(?!video_encoder|video_quality|audio_encoder)', '', template,
         flags=re.MULTILINE)
     assert app.Config(**tomllib.loads(uncommented)) == app.Config()
 
@@ -112,6 +111,9 @@ def test_video_quality_applies_only_to_the_configured_encoder(app):
     assert config.quality_for('hevc_videotoolbox') == 70
     assert config.quality_for('libx265') == 20
     assert app.Config(video_encoder='hevc_nvenc').quality_for('hevc_nvenc') == 26
+    # Other encoders use their own default quality, unless video_quality is set for them.
+    assert config.quality_for('libx264') is None
+    assert app.Config(video_encoder='libx264', video_quality=18).quality_for('libx264') == 18
 
 
 def test_template_is_written_once_and_never_replaced(app, tmp_path):
@@ -156,13 +158,12 @@ def test_config_path_follows_xdg(app, tmp_path, monkeypatch):
     assert app.Config.path() == str(tmp_path / 'home' / '.config' / 'ffswak' / 'config.toml')
 
 
-def test_video_containers_use_the_configured_audio_encoding(app, monkeypatch):
-    monkeypatch.setattr(app.CONFIG, 'audio_codec', 'libopus')
+def test_video_containers_use_the_chosen_audio_encoder(app, monkeypatch):
     monkeypatch.setattr(app.CONFIG, 'audio_bitrate', '160k')
-    assert app.OUTPUT_CONTAINERS['.mkv'].audio_encoding == ('libopus', '160k')
-    assert app.OUTPUT_CONTAINERS['.m4a'].audio_encoding == ('libopus', '160k')
-    assert app.OUTPUT_CONTAINERS['.mp3'].audio_encoding == ('libmp3lame', '192k')
-    assert app.OUTPUT_CONTAINERS['.flac'].audio_encoding == ('flac', None)
+    assert app.OUTPUT_CONTAINERS['.mkv'].audio_encoding('libopus') == ('libopus', '160k')
+    assert app.OUTPUT_CONTAINERS['.m4a'].audio_encoding('libopus') == ('libopus', '160k')
+    assert app.OUTPUT_CONTAINERS['.mp3'].audio_encoding('libopus') == ('libmp3lame', '192k')
+    assert app.OUTPUT_CONTAINERS['.flac'].audio_encoding('libopus') == ('flac', None)
 
 
 def run_ffswak(config_home, *args):

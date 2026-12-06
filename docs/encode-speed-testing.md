@@ -114,9 +114,11 @@ size and 0.1-1.6 VMAF lower. The SSIM match reported above for `-q:v 65` was mos
 - FFmpeg 9.0.2 ran in the `lscr.io/linuxserver/ffmpeg` container with `/dev/dri` passed through.
 - The driver supports CQP, CBR, VBR and QVBR, but not ICQ. It encodes without B-frames ("Using intra and P-frames"),
   which costs compression.
-- `hevc_vaapi` output tagged `hvc1` in the same command decodes as garbage (PSNR about 8) with no decoder error. With the
-  default `hev1` tag it is fine, and remuxing that file to `hvc1` afterwards also works. The script keeps `hev1` for
-  VAAPI; ffswak would need to remux.
+- `hevc_vaapi` output tagged `hvc1` in the same command decodes as garbage (PSNR about 7) with no decoder error. With the
+  default `hev1` tag it is fine. The cause: radeonsi encodes with its own VPS/SPS/PPS, which differ from the ones FFmpeg
+  writes into the `hvcC` box (for example `max_transform_hierarchy_depth` 4 vs 0), and an `hvc1` file has only the
+  `hvcC` copies. Adding `-bsf:v extract_extradata` rebuilds `hvcC` from the real headers and fixes it, which is what
+  ffswak does. The script keeps `hev1` for VAAPI. See `TODO.md`.
 - A QVBR sweep was capped by its `-maxrate 60M` on the Xiph clips. On the iPhone clips no QVBR setting passed on all
   three.
 
