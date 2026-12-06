@@ -86,6 +86,7 @@ def test_hardware_encoder_options_avoid_known_pitfalls(app):
     assert 'maxrate' not in options('hevc_videotoolbox')
     # NVENC needs -b:v 0 for -cq to work, and an explicit -maxrate instead of its implicit cap.
     assert options('hevc_nvenc')['b:v'] == 0 and options('hevc_nvenc')['maxrate'] == 4_000_000
+    assert options('hevc_nvenc')['gpu'] == app.CONFIG.nvenc_gpu
     # VAAPI encodes uploaded frames, and on AMD its hvc1 output breaks unless hvcC is rebuilt from the bitstream.
     assert 'pix_fmt' not in options('hevc_vaapi')
     assert options('hevc_vaapi')['bsf:v'] == 'extract_extradata'

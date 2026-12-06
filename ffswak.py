@@ -134,6 +134,8 @@ HDR_TRANSFERS = {
 #   VideoToolbox ignores -q:v when -maxrate is set and switches to bitrate control, so it gets no cap.
 # - upload_pixel_formats: For encoders that take hardware frames (VAAPI), the software formats that are uploaded to the
 #   device. FFmpeg reports only the hardware format for these encoders.
+# - device_setting: The Config setting that chooses the GPU, shown with the encoder in the template.
+# - device_option: The FFmpeg output option that device_setting sets, for encoders that take the GPU as one.
 # - template_doc: Describes the quality scale in the configuration file template.
 @dataclass(frozen=True)
 class VideoEncoder:
@@ -144,6 +146,8 @@ class VideoEncoder:
     options: dict = field(default_factory=dict)
     cap_bitrate: bool = True
     upload_pixel_formats: tuple | None = None
+    device_setting: str | None = None
+    device_option: str | None = None
 
     # The encoder for name: a common one with known settings, or another one from the user's FFmpeg. Most software
     # encoders, such as libx264, libsvtav1 and libvpx-vp9, take -crf, so other encoders get video_quality as -crf.
@@ -176,6 +180,9 @@ class VideoEncoder:
         if self.upload_pixel_formats is None:
             options['pix_fmt'] = pixel_format
 
+        if self.device_option is not None:
+            options[self.device_option] = getattr(CONFIG, self.device_setting)
+
         if self.cap_bitrate:
             options['maxrate'] = max_bitrate
             options['bufsize'] = 2*max_bitrate
@@ -187,6 +194,13 @@ VIDEO_ENCODERS = {encoder.name: encoder for encoder in (
         template_doc='libx265: software HEVC, the default. video_quality is the constant rate factor, from 0 to 51; '
             'lower is better quality and larger files. 20 gave the highest VMAF score on a video directly from an '
             'iPhone; lower values blew up the size without improving quality.'),
+    # FFmpeg's H.265 guide says x265 at crf 28 looks like x264 at crf 23, which puts x265's 20 at about x264's 15-16.
+    VideoEncoder('libx264', quality_option='crf', default_quality=16,
+        template_doc='libx264: software H.264, for players that can\'t play HEVC. video_quality is the constant rate '
+            'factor, from 0 to 51; lower is better quality and larger files. 16 should roughly match libx265 at 20 '
+            '(estimated from FFmpeg\'s guidance, not measured), with noticeably larger files. It was about 3x as fast '
+            'as libx265 on an M1 Pro. HDR (10-bit) video stays 10-bit, which many devices, including Apple\'s, can\'t '
+            'play as H.264.'),
     VideoEncoder('hevc_videotoolbox', quality_option='q:v', default_quality=65,
         options={'prio_speed': 1}, cap_bitrate=False,
         template_doc='hevc_videotoolbox: Apple hardware HEVC, on macOS. video_quality is -q:v, from 1 to 100; '
@@ -198,26 +212,34 @@ VIDEO_ENCODERS = {encoder.name: encoder for encoder in (
     # replaces an implicit ceiling of about 17-19 Mbps that NVENC otherwise applied.
     VideoEncoder('hevc_nvenc', quality_option='cq', default_quality=26,
         options={'preset': 'p6', 'tune': 'hq', 'rc': 'vbr', 'spatial-aq': 1, 'temporal-aq': 1, 'rc-lookahead': 32,
-            'bf': 3, 'b:v': 0},
-        template_doc='hevc_nvenc: NVIDIA hardware HEVC. video_quality is -cq, from 1 to 51; lower is better quality '
-            'and larger files. 26 roughly matches libx265 at 20, with files 107-210% of libx265\'s size on iPhone HDR '
+            'bf': 3, 'b:v': 0}, device_setting='nvenc_gpu', device_option='gpu',
+        template_doc='hevc_nvenc: NVIDIA hardware HEVC. nvenc_gpu chooses the GPU, numbered from 0; -1 lets NVENC '
+            'pick. video_quality is -cq, from 1 to 51; lower is better quality and larger files. 26 roughly matches libx265 at 20, with files 107-210% of libx265\'s size on iPhone HDR '
             'clips. It was 5-10x as fast as libx265 on an RTX 2060 SUPER.'),
     # On AMD (Mesa radeonsi), the driver encodes with its own VPS/SPS/PPS rather than the ones FFmpeg puts in the
     # file's hvcC box. An hvc1-tagged file has only the hvcC copies, so it decodes as garbage with no error.
     # extract_extradata rebuilds hvcC from the headers in the bitstream. See TODO.md.
     VideoEncoder('hevc_vaapi', quality_option='qp', default_quality=22,
         options={'rc_mode': 'CQP', 'bsf:v': 'extract_extradata'}, upload_pixel_formats=('nv12', 'p010le'),
-        template_doc='hevc_vaapi: VAAPI hardware HEVC on Linux, such as on AMD GPUs. Set vaapi_device to '
-            'choose the GPU. video_quality is -qp, from 0 to 52; lower is better quality and larger files. 22 roughly '
+        device_setting='vaapi_device',
+        template_doc='hevc_vaapi: VAAPI hardware HEVC on Linux, such as on AMD GPUs. vaapi_device chooses the GPU. '
+            'video_quality is -qp, from 0 to 52; lower is better quality and larger files. 22 roughly '
             'matches libx265 at 20, with files 205-304% of libx265\'s size on iPhone HDR clips (26 was enough for SDR '
             'clips, at 94-153%). It was 2-6x as fast as libx265 on an AMD Radeon 610M.'),
 )}
 
-# Common audio encoders for video containers, documented in the configuration file template.
+# Common audio encoders for video containers, documented in the configuration file template, with an example
+# audio_bitrate. Lossless encoders take no bitrate.
+class AudioEncoderExample(NamedTuple):
+    doc: str
+    bitrate: str | None
+
 AUDIO_ENCODER_EXAMPLES = {
-    'aac': 'aac: FFmpeg\'s own AAC encoder, the default. It\'s in every FFmpeg build.',
-    'aac_at': 'aac_at: Apple\'s AAC encoder, on macOS. It sounds better than aac at the same bitrate.',
-    'alac': 'alac: Apple Lossless. It keeps the audio exactly, in much larger files, and ignores audio_bitrate.',
+    'aac': AudioEncoderExample('aac: FFmpeg\'s own AAC encoder, the default. It\'s in every FFmpeg build.', '192k'),
+    'aac_at': AudioEncoderExample('aac_at: Apple\'s AAC encoder, on macOS. It sounds better than aac at the same '
+        'bitrate.', '192k'),
+    'alac': AudioEncoderExample('alac: Apple Lossless. It keeps the audio exactly, in much larger files. It doesn\'t '
+        'use audio_bitrate.', None),
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -293,15 +315,18 @@ class Config:
     video_quality: int | None = field(default=None, metadata=dict(
         doc='Quality for video_encoder, in its own scale.', in_template=False))
     vaapi_device: str = field(default='/dev/dri/renderD128', metadata=dict(
-        doc='The GPU that hevc_vaapi uses.'))
+        doc='The GPU that hevc_vaapi uses.', in_template=False))
+    nvenc_gpu: int = field(default=-1, metadata=dict(
+        doc='The GPU that hevc_nvenc uses, numbered from 0. -1 lets NVENC pick.', in_template=False))
     audio_encoder: str = field(default='aac', metadata=dict(
         doc='Default for --audio-encoder, the audio encoder for video containers and .m4a. The other audio-only '
             'containers have their own encoders. These are common examples: which encoders you can use depends on '
             'your FFmpeg build ("ffmpeg -encoders" lists them), and any of them works here if the container can hold '
-            'its audio. ffswak stops with FFmpeg\'s error if the encoder isn\'t available.',
+            'its audio. ffswak stops with FFmpeg\'s error if the encoder isn\'t available. audio_bitrate applies to '
+            'any lossy encoder.',
         template_examples=lambda: Config.audio_encoder_examples()))
     audio_bitrate: str = field(default='192k', metadata=dict(
-        doc='Audio bitrate for audio_encoder. Lossless encoders, such as alac, ignore it.'))
+        doc='Audio bitrate for audio_encoder. Lossless encoders, such as alac, ignore it.', in_template=False))
 
     preserved_metadata_keys: list[str] = field(default_factory=lambda: [
         'title', 'artist', 'author', 'album', 'album_artist', 'genre', 'composer', 'copyright', 'description',
@@ -491,30 +516,39 @@ class Config:
 
     #-------------------------------------------------------------------------------------------------------------------
 
-    # A commented-out video_encoder and video_quality pair for each encoder, for the user to uncomment one.
+    # A commented-out video_encoder and video_quality pair for each encoder, for the user to uncomment one. Encoders
+    # that can be pointed at a GPU also show that setting.
     @classmethod
     def encoder_examples(cls):
         lines = []
 
+        defaults = cls()
+
         for encoder in VIDEO_ENCODERS.values():
-            lines.append('#')
+            lines.append('')
             lines += cls._template_comment(encoder.template_doc)
             lines += [f'# video_encoder = {cls._toml_value(encoder.name)}',
                 f'# video_quality = {encoder.default_quality}']
+            if encoder.device_setting is not None:
+                default = cls._toml_value(getattr(defaults, encoder.device_setting))
+                lines.append(f'# {encoder.device_setting} = {default}')
 
         return lines
 
     #-------------------------------------------------------------------------------------------------------------------
 
-    # A commented-out audio_encoder line for each common audio encoder, for the user to uncomment one.
+    # A commented-out audio_encoder and audio_bitrate pair for each common audio encoder, for the user to uncomment one.
+    # Lossless encoders have no bitrate.
     @classmethod
     def audio_encoder_examples(cls):
         lines = []
 
-        for name, doc in AUDIO_ENCODER_EXAMPLES.items():
-            lines.append('#')
-            lines += cls._template_comment(doc)
+        for name, example in AUDIO_ENCODER_EXAMPLES.items():
+            lines.append('')
+            lines += cls._template_comment(example.doc)
             lines.append(f'# audio_encoder = {cls._toml_value(name)}')
+            if example.bitrate is not None:
+                lines.append(f'# audio_bitrate = {cls._toml_value(example.bitrate)}')
 
         return lines
 
