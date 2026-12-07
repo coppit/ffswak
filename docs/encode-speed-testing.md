@@ -137,6 +137,26 @@ size and 0.1-1.6 VMAF lower. The SSIM match reported above for `-q:v 65` was mos
 Intel Quick Sync and Turing-or-newer NVENC about level with fast x265 presets at equal bitrate, and AMD 3-5% below
 x265 medium. Intel was not measured here, since no cloud provider we checked rents Intel GPUs by the hour.
 
+## `--preview` speed (December 2026)
+
+`--preview` aims for at least 10x the speed of the default libx265 medium crf 20 encode. These runs used the three
+iPhone HLG clips (88 s in total), with each machine's own libx265 baseline. "GPU decode" is `-hwaccel` on the input.
+
+| Machine and preview                                         | Baseline | Preview | Speedup |
+|-------------------------------------------------------------|----------|---------|---------|
+| M1 Pro, VideoToolbox 960x540, GPU decode (ffswak)           | 125.7 s  | 9 s     | 14x     |
+| RTX 2060 SUPER, NVENC p1 960x540, CPU decode                | 159.6 s  | 15.1 s  | 10.5x   |
+| RTX 2060 SUPER, NVENC p1 960x540, CUDA decode               | 159.6 s  | 9.9 s   | 16.1x   |
+| Radeon 610M + Ryzen 9 7950X3D, VAAPI 960x540, CPU decode    | 77.8 s   | 11.2 s  | 7.0x    |
+| Radeon 610M + Ryzen 9 7950X3D, VAAPI 960x540, GPU decode    | 77.8 s   | 19.5 s  | 4.0x    |
+| Same, decode and `scale_vaapi` on the GPU                   | 77.8 s   | 14.0 s  | 5.5x    |
+| Ryzen 9 7950X3D, libx265 ultrafast 640x360                  | 77.8 s   | 12.5 s  | 6.2x    |
+
+- GPU-decoded output was identical to CPU-decoded output (SSIM 1.000000), with the same color tags.
+- ffswak decodes on the GPU for VideoToolbox and NVENC previews only. The 610M decodes more slowly than the 16-core CPU.
+- The NVENC and VAAPI rows are plain FFmpeg commands with ffswak's settings, without ffswak's other filters.
+- On a fast CPU no preview reached 10x, because the baseline is fast there too.
+
 ## Remote encode host survey
 
 We also looked at a home server as somewhere to offload encodes. Its hardware:
