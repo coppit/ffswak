@@ -1,5 +1,7 @@
 # ffswak
 
+[![Package](https://github.com/coppit/ffswak/actions/workflows/package.yml/badge.svg)](https://github.com/coppit/ffswak/actions/workflows/package.yml)
+
 A Python wrapper for `ffmpeg` that simplifies common video and audio editing tasks.
 
 Things you can do:
