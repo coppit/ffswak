@@ -5,6 +5,8 @@ and ffswak uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
 ### Added
 
 - `--preview` makes a quick, low-resolution encode for checking edits before the full encode. It uses the first
@@ -115,7 +117,8 @@ crops and stabilizes video and audio, and re-encodes with HEVC and AAC.
 - Copying audio streams into containers that can't hold them.
 - Blank video is generated with the configured `ffmpeg`.
 
-[Unreleased]: https://github.com/coppit/ffswak/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/coppit/ffswak/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/coppit/ffswak/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/coppit/ffswak/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/coppit/ffswak/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/coppit/ffswak/compare/v0.1.1...v0.1.2
