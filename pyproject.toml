@@ -22,6 +22,7 @@ ffswak = "ffswak:main"
 [project.urls]
 Repository = "https://github.com/coppit/ffswak"
 Issues = "https://github.com/coppit/ffswak/issues"
+Changelog = "https://github.com/coppit/ffswak/blob/main/CHANGELOG.md"
 
 [tool.setuptools]
 py-modules = ["ffswak"]
