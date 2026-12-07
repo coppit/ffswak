@@ -140,7 +140,9 @@ HDR_TRANSFERS = {
 # - device_option: The FFmpeg output option that the device sets, for encoders that take the GPU as one.
 # - template_doc: Describes the quality scale in the configuration file template.
 # - preview_options: For --preview, options that override options to trade quality for speed.
-# - preview_hwaccel: For --preview, the -hwaccel decoder to read the inputs with, where it was measured to help.
+# - preview_hwaccel: For --preview, the -hwaccel decoder to read the inputs with, where it was measured to help. It
+#   made VideoToolbox previews (M1 Pro) and NVENC previews (RTX 2060 SUPER) about 1.6x as fast. On an AMD Radeon 610M,
+#   VAAPI decoding was slower than the CPU's (a Ryzen 9 7950X3D), so VAAPI previews decode in software.
 @dataclass(frozen=True)
 class VideoEncoder:
     name: str
@@ -276,6 +278,7 @@ VIDEO_ENCODERS = {encoder.name: encoder for encoder in (
     VideoEncoder('hevc_nvenc', quality_option='cq', default_quality=26,
         options={'preset': 'p6', 'tune': 'hq', 'rc': 'vbr', 'spatial-aq': 1, 'temporal-aq': 1, 'rc-lookahead': 32,
             'bf': 3, 'b:v': 0}, device_example='0', device_option='gpu', preview_options={'preset': 'p1'},
+        preview_hwaccel='cuda',
         template_doc='hevc_nvenc: NVIDIA hardware HEVC. video_encoder_device chooses the GPU, numbered from 0; '
             'without it, NVENC picks. video_quality is -cq, from 1 to 51; lower is better quality and larger files. 26 roughly matches libx265 at 20, with files 107-210% of libx265\'s size on iPhone HDR '
             'clips. It was 5-10x as fast as libx265 on an RTX 2060 SUPER.'),
@@ -3288,11 +3291,13 @@ def build_video_encode_command(timeline):
     for clip in timeline:
         clip.encode_video_input = unique_input_file(clip.input_file)
 
-        # A preview decodes with the hardware where that was measured to help. FFmpeg falls back to software decoding
-        # for video the hardware can't decode.
+        # A preview decodes with the hardware where that was measured to help, on the encoder's GPU. FFmpeg falls back
+        # to software decoding for video the hardware can't decode.
         input_options = {}
         if timeline.preview and timeline.video_encoder.preview_hwaccel is not None:
             input_options['hwaccel'] = timeline.video_encoder.preview_hwaccel
+            if timeline.video_encoder.device_option is not None and timeline.video_encoder_device is not None:
+                input_options['hwaccel_device'] = timeline.video_encoder_device
         f_input = ffmpeg.input(clip.encode_video_input, **input_options)
 
         dprint(f'- Building video pipeline for clip {clip.index}')
