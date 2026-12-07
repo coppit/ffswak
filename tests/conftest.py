@@ -8,6 +8,7 @@ import subprocess
 import atexit
 import sys
 import tempfile
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -24,6 +25,13 @@ atexit.register(shutil.rmtree, _config_home, ignore_errors=True)
 (_config_home / 'ffswak').mkdir()
 (_config_home / 'ffswak' / 'config.toml').touch()
 os.environ['XDG_CONFIG_HOME'] = str(_config_home)
+
+
+# A Timeline made from global options like parse_arguments' own, with these overridden.
+def timeline_for(app, **global_args):
+    defaults = dict(output_dir='/tmp', output_file=None, dimensions_limit=app.Dimensions(320, 240), frame_rate_limit=24,
+                    encoder=None, audio_encoder='aac', preview=False)
+    return app.Timeline(SimpleNamespace(**{**defaults, **global_args}))
 
 
 def run(command, *, cwd, data=None):

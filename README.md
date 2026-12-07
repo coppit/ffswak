@@ -93,7 +93,8 @@ one run.
 To check your edits before the full encode, add `--preview`. It makes a smaller, lower-quality video at least 10x as
 fast. ffswak picks the first hardware encoder that works on your computer (VideoToolbox, NVENC, then VAAPI) and limits
 the video to 960x540. Without one, it uses libx265's fastest preset at 640x360. Add `--encoder` or `-D` to override
-either choice.
+either choice, or change the sizes with `preview_hardware_dimensions` and `preview_software_dimensions`. A generated
+filename ends in `-preview`, such as `a-b-c-preview.mp4`.
 
 Settings left commented out follow any future changes to the built-in defaults. Your file isn't updated when the
 defaults change or settings are added, so ffswak keeps a read-only `config.default.toml` beside it that always shows the

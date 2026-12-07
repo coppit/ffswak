@@ -6,7 +6,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from conftest import ROOT
+from conftest import ROOT, timeline_for
 
 
 @pytest.fixture
@@ -73,7 +73,7 @@ def test_pixel_format_selection_uses_configured_encoder(app, monkeypatch):
     monkeypatch.setattr(app.CONFIG, 'video_encoder', 'hevc_nvenc')
     monkeypatch.setattr(app, 'encoder_pixel_formats', lambda command, encoder:
         ('yuv422p10le', 'yuva444p10le') if encoder == 'hevc_nvenc' else ('yuv420p',))
-    timeline = app.Timeline('/tmp', None, app.Dimensions(320, 240), 24)
+    timeline = timeline_for(app)
     timeline.append(SimpleNamespace(video_bitrate=500000, pixel_format='yuv420p'))
     assert timeline.max_pixel_format == 'yuv422p10le'
 
@@ -101,14 +101,15 @@ def test_preview_uses_the_first_working_hardware_encoder(app, monkeypatch, avail
     # FFmpeg lists hardware encoders that the computer can't use, so each is tried before it's chosen.
     monkeypatch.setattr(app, 'available_encoders', lambda command: dict.fromkeys(available, 'hevc'))
     monkeypatch.setattr(app.VideoEncoder, 'works', staticmethod(lambda command, name, device: name in working))
-    timeline = app.Timeline('/tmp', None, None, 24, preview=True)
+    timeline = timeline_for(app, dimensions_limit=None, preview=True)
     assert timeline.video_encoder.name == encoder
     assert str(timeline.dimensions_limit) == limit
 
     # --encoder and -D override the preview's choices, and an explicit encoder isn't tried.
-    timeline = app.Timeline('/tmp', None, app.dimensions_type('1280x720'), 24, 'hevc_qsv', preview=True)
+    timeline = timeline_for(app, dimensions_limit=app.dimensions_type('1280x720'), encoder='hevc_qsv',
+                            preview=True)
     assert timeline.video_encoder.name == 'hevc_qsv' and str(timeline.dimensions_limit) == '1280x720'
-    assert str(app.Timeline('/tmp', None, None, 24, 'libx264', preview=True).dimensions_limit) == '640x360'
+    assert str(timeline_for(app, dimensions_limit=None, encoder='libx264', preview=True).dimensions_limit) == '640x360'
 
 
 def clip(app):
@@ -145,9 +146,9 @@ def test_invalid_probe_metadata_reports_field_instead_of_traceback(app, monkeypa
 
 def test_audio_copy_decision_uses_its_own_video(app, monkeypatch):
     # cd34ef0 used the global video rather than self. Two different videos catch that.
-    own = app.Timeline('/tmp', None, app.Dimensions(320, 240), 24)
+    own = timeline_for(app)
     own.append(SimpleNamespace(video_bitrate=None, audio_bitrate=128000, audio_codec='aac', audio_filters=[]))
-    other = app.Timeline('/tmp', None, app.Dimensions(320, 240), 24)
+    other = timeline_for(app)
     other.append(SimpleNamespace(video_bitrate=None, audio_bitrate=300000, audio_codec='aac', audio_filters=[]))
     monkeypatch.setattr(app, 'timeline', other, raising=False)
     assert own.can_copy_audio
@@ -157,7 +158,7 @@ def test_audio_copy_decision_uses_its_own_video(app, monkeypatch):
 
 
 def test_audio_copy_requires_a_codec_supported_by_the_output_container(app):
-    timeline = app.Timeline('/tmp', 'output.m4a', app.Dimensions(320, 240), 24)
+    timeline = timeline_for(app, output_file='output.m4a')
     timeline.append(SimpleNamespace(video_bitrate=None, audio_bitrate=64000, audio_codec='vorbis', audio_filters=[]))
     assert not timeline.can_copy_audio
 
@@ -167,7 +168,7 @@ def test_audio_copy_requires_a_codec_supported_by_the_output_container(app):
 
 
 def test_output_metadata_keeps_agreed_values_and_uses_each_clip_start_for_creation_time(app, monkeypatch):
-    timeline = app.Timeline('/tmp', 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline = timeline_for(app, output_file='output.mp4')
     timeline.extend([
         SimpleNamespace(input_file='first.mov', start=10, source_metadata={
             'creation_time': '2024-01-02T03:04:05.000000Z', 'title': 'Shared title',
@@ -189,7 +190,7 @@ def test_output_metadata_keeps_agreed_values_and_uses_each_clip_start_for_creati
 
 
 def test_output_metadata_treats_missing_values_as_dont_care(app):
-    timeline = app.Timeline('/tmp', 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline = timeline_for(app, output_file='output.mp4')
     timeline.extend([
         SimpleNamespace(input_file='first.mov', start=0, source_metadata={
             'creation_time': '2024-01-02T03:04:05.000000Z', 'artist': 'A. Artist'}),
@@ -538,7 +539,7 @@ def test_version_falls_back_to_source_metadata(app, monkeypatch):
 
 
 def test_video_copy_requires_a_codec_supported_by_the_output_container(app):
-    timeline = app.Timeline('/tmp', 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline = timeline_for(app, output_file='output.mp4')
     timeline.append(SimpleNamespace(video_bitrate=500000, audio_bitrate=None, video_codec='wmv2', video_filters=[],
         audio_filters=[]))
     assert not timeline.can_copy_video
@@ -554,7 +555,7 @@ def test_video_copy_requires_a_codec_supported_by_the_output_container(app):
 def test_incompatible_video_codec_keeps_the_encoded_file(app, monkeypatch, tmp_path):
     encoded = tmp_path / 'output.mp4'
     encoded.write_bytes(b'encoded')
-    timeline = app.Timeline(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline = timeline_for(app, output_dir=str(tmp_path), output_file='output.mp4')
     timeline.append(SimpleNamespace(video_bitrate=500000, audio_bitrate=None, video_codec='wmv2', video_filters=[],
         audio_filters=[], input_file=str(tmp_path / 'input.wmv')))
     timeline._output_file = str(encoded)
@@ -569,7 +570,7 @@ def test_incompatible_video_codec_keeps_the_encoded_file(app, monkeypatch, tmp_p
 def test_failed_video_copy_keeps_the_encoded_file(app, monkeypatch, tmp_path):
     encoded = tmp_path / 'output.mp4'
     encoded.write_bytes(b'encoded')
-    timeline = app.Timeline(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline = timeline_for(app, output_dir=str(tmp_path), output_file='output.mp4')
     timeline.append(SimpleNamespace(video_bitrate=500000, audio_bitrate=None, video_codec='h264', video_filters=[],
         audio_filters=[], input_file=str(tmp_path / 'input.mov')))
     timeline._output_file = str(encoded)
@@ -612,7 +613,7 @@ def test_packet_tally_reports_source_bytes_before_a_time(app):
 def _estimator_video(app, tmp_path, duration=100):
     source = tmp_path / 'input.mp4'
     source.write_bytes(b'x' * 1000)
-    timeline = app.Timeline(str(tmp_path), 'output.mp4', app.Dimensions(320, 240), 24)
+    timeline = timeline_for(app, output_dir=str(tmp_path), output_file='output.mp4')
     timeline.append(SimpleNamespace(input_file=str(source), start=0, end=duration, input_duration=duration, speedup=1,
         reverse=False, output_duration=duration, transition_duration=0, index=0))
     timeline.clips_adjusted = True

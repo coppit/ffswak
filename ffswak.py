@@ -159,13 +159,8 @@ class VideoEncoder:
     # Name endings of FFmpeg's hardware encoders, such as hevc_qsv or h264_amf.
     HARDWARE_SUFFIXES = ('_videotoolbox', '_nvenc', '_vaapi', '_qsv', '_amf', '_mf', '_v4l2m2m', '_vulkan')
 
-    # For --preview, the hardware encoders to try, fastest first, and the largest preview size for hardware and
-    # software encoders. Each was chosen to make the encode at least 10x as fast as libx265 at crf 20 (preset medium)
-    # at 1080p. VideoToolbox at 960x540 was 16x as fast on an M1 Pro, with hardware decoding. libx265 ultrafast at
-    # 960x540 was only about 10x as fast, before counting the cost of decoding, so software encodes drop to 640x360.
+    # For --preview, the hardware encoders to try, fastest first.
     PREVIEW_ENCODERS = ('hevc_videotoolbox', 'hevc_nvenc', 'hevc_vaapi')
-    PREVIEW_HARDWARE_DIMENSIONS = '960x540'
-    PREVIEW_SOFTWARE_DIMENSIONS = '640x360'
 
     # The encoder for name: a common one with known settings, or another one from the user's FFmpeg. Most software
     # encoders, such as libx264, libsvtav1 and libvpx-vp9, take -crf, so other encoders get video_quality as -crf.
@@ -221,7 +216,7 @@ class VideoEncoder:
     # The largest output size for --preview without -D.
     @property
     def preview_dimensions(self):
-        return VideoEncoder.PREVIEW_HARDWARE_DIMENSIONS if self.is_hardware else VideoEncoder.PREVIEW_SOFTWARE_DIMENSIONS
+        return CONFIG.preview_hardware_dimensions if self.is_hardware else CONFIG.preview_software_dimensions
 
     # The pixel formats this encoder can be given.
     def pixel_formats(self, ffmpeg_command):
@@ -338,6 +333,13 @@ class Config:
             'including an audio-only one.'))
     max_dimensions: str = field(default='1920x1080', metadata=dict(
         doc='Default for -D, the maximum output dimensions.'))
+    # Each makes a preview at least 10x as fast as libx265 at crf 20 (preset medium) at 1080p. VideoToolbox at 960x540
+    # was 16x as fast on an M1 Pro, with hardware decoding. libx265 ultrafast at 960x540 was only about 10x as fast,
+    # before counting the cost of decoding, so software encodes drop to 640x360.
+    preview_hardware_dimensions: str = field(default='960x540', metadata=dict(
+        doc='Default for -D with --preview, when the preview uses a hardware encoder.'))
+    preview_software_dimensions: str = field(default='640x360', metadata=dict(
+        doc='Default for -D with --preview, when the preview uses a software encoder, which is much slower.'))
 
     warning_threshold: float = field(default=10, metadata=dict(
         doc='Warn if the encoded file is only this many percent smaller than the input, or less. (It always warns if '
@@ -496,10 +498,11 @@ class Config:
             raise ConfigError(f'lut_input {config.lut_input!r} in {path} is not supported. Supported values: '
                 f'{", ".join(LUT_INPUTS)}')
 
-        try:
-            dimensions_type(config.max_dimensions)
-        except argparse.ArgumentTypeError as e:
-            raise ConfigError(f'max_dimensions in {path}: {e}')
+        for name in ('max_dimensions', 'preview_hardware_dimensions', 'preview_software_dimensions'):
+            try:
+                dimensions_type(getattr(config, name))
+            except argparse.ArgumentTypeError as e:
+                raise ConfigError(f'{name} in {path}: {e}')
 
         return config
 
@@ -1000,10 +1003,13 @@ def dprint(*args, **kwargs):
 
 # The output, as the sequence of clips that make it up. The output can be a video or audio-only.
 class Timeline(list):
-    # The encoders default to the configured video_encoder and audio_encoder, and dimensions_limit to max_dimensions. A
-    # preview picks its own video encoder and dimensions limit instead, unless they're given.
-    def __init__(self, output_dir, requested_output_file, dimensions_limit, frame_rate_limit, encoder_name=None,
-            audio_encoder=None, preview=False):
+    # Made from the global options. Without --encoder and -D, the video encoder is the configured video_encoder and the
+    # dimensions limit is max_dimensions. A preview picks its own instead.
+    def __init__(self, global_args):
+        output_dir = global_args.output_dir
+        requested_output_file = global_args.output_file
+        preview = global_args.preview
+
         # "-o mp3" chooses only the container, and the filename is still generated.
         self._requested_container_extension = container_extension_only(requested_output_file)
         if self._requested_container_extension is not None:
@@ -1015,13 +1021,15 @@ class Timeline(list):
             (os.getcwd() if requested_output_file is not None else CONFIG.expanded_output_dir)
         self._requested_output_file = requested_output_file
         self._output_file = None
-        self.frame_rate_limit = frame_rate_limit
+        self.frame_rate_limit = global_args.frame_rate_limit
         self.preview = preview
 
+        encoder_name = global_args.encoder
         if encoder_name is None:
             encoder_name = VideoEncoder.fastest_working().name if preview else CONFIG.video_encoder
         self.video_encoder = VideoEncoder.named(encoder_name)
 
+        dimensions_limit = global_args.dimensions_limit
         if dimensions_limit is None:
             dimensions_limit = dimensions_type(
                 self.video_encoder.preview_dimensions if preview else CONFIG.max_dimensions)
@@ -1029,7 +1037,7 @@ class Timeline(list):
 
         self.video_quality = CONFIG.quality_for(encoder_name)
         self.video_encoder_device = CONFIG.device_for(encoder_name)
-        self.audio_encoder = audio_encoder if audio_encoder is not None else CONFIG.audio_encoder
+        self.audio_encoder = global_args.audio_encoder
 
         self.clips_adjusted = False
         self.output_dims = None
@@ -1327,7 +1335,8 @@ class Timeline(list):
         if output_file is None:
             filenames = [ os.path.splitext(os.path.basename(clip.input_file))[0] for clip in self ]
             merged_filename = '-'.join(filenames)
-            output_file = os.path.join(self.output_dir, f'{merged_filename}{self.output_extension}')
+            suffix = '-preview' if self.preview else ''
+            output_file = os.path.join(self.output_dir, f'{merged_filename}{suffix}{self.output_extension}')
         else:
             # os.path.join leaves an absolute requested filename unchanged.
             output_file = os.path.join(self.output_dir, output_file)
@@ -2145,8 +2154,7 @@ def global_options_parser():
             f'Default settings, such as the output directory and encoders, are in {Config.path()}.',
         add_help=False)
 
-    # These options can't be used at the per-file level
-    # XXX: All of these should be passed to Timeline.__init__()
+    # These options can't be used at the per-file level. Timeline.__init__() reads them.
     global_group = parser.add_argument_group('Global-Only Options',
         description='General options, and options for the output file.')
 
@@ -2155,8 +2163,8 @@ def global_options_parser():
     global_group.add_argument('-D', '--dimensions-limit', type=dimensions_type, default=None,
         help='Maximum dimensions. .5 means 50%% as wide and tall; .5,1 means half as wide, full height; '
           '16:9 means the largest possible video with that aspect ratio; 1280x720 means exactly that size. '
-          f'Default: {CONFIG.max_dimensions}, or for --preview, {VideoEncoder.PREVIEW_HARDWARE_DIMENSIONS} with a '
-          f'hardware encoder and {VideoEncoder.PREVIEW_SOFTWARE_DIMENSIONS} with a software one.')
+          f'Default: {CONFIG.max_dimensions}, or for --preview, {CONFIG.preview_hardware_dimensions} with a '
+          f'hardware encoder and {CONFIG.preview_software_dimensions} with a software one.')
     global_group.add_argument('--preview', default=False, action='store_true',
         help='Make a quick, lower-quality version to check the edits, at least 10x as fast as a normal encode. It '
             'uses the first hardware encoder that works here (hevc_videotoolbox, hevc_nvenc or hevc_vaapi) with its '
@@ -2644,8 +2652,7 @@ def parse_arguments():
 
     validate_output_extension(global_parser, global_args.output_file)
 
-    timeline = Timeline(global_args.output_dir, global_args.output_file, global_args.dimensions_limit,
-        global_args.frame_rate_limit, global_args.encoder, global_args.audio_encoder, global_args.preview)
+    timeline = Timeline(global_args)
 
     dprint(f'Parsing remaining arguments {clips_argv}')
 
