@@ -34,7 +34,8 @@ command confirms that the installed console script starts; normal operation also
 
 ## Release checklist
 
-1. Update the version in `pyproject.toml`.
+1. Update the version in `pyproject.toml`, and in `CHANGELOG.md` rename the `Unreleased` section to the new version
+   and today's date, start a new empty `Unreleased` section, and update the comparison links at the bottom.
 2. Install the development environment and run the checks:
 
    ```sh
