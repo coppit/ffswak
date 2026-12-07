@@ -139,6 +139,8 @@ HDR_TRANSFERS = {
 # - default_device: The device to use when video_encoder_device isn't set, for encoders that need one.
 # - device_option: The FFmpeg output option that the device sets, for encoders that take the GPU as one.
 # - template_doc: Describes the quality scale in the configuration file template.
+# - preview_options: For --preview, options that override options to trade quality for speed.
+# - preview_hwaccel: For --preview, the -hwaccel decoder to read the inputs with, where it was measured to help.
 @dataclass(frozen=True)
 class VideoEncoder:
     name: str
@@ -151,6 +153,19 @@ class VideoEncoder:
     device_example: str | None = None
     default_device: str | None = None
     device_option: str | None = None
+    preview_options: dict = field(default_factory=dict)
+    preview_hwaccel: str | None = None
+
+    # Name endings of FFmpeg's hardware encoders, such as hevc_qsv or h264_amf.
+    HARDWARE_SUFFIXES = ('_videotoolbox', '_nvenc', '_vaapi', '_qsv', '_amf', '_mf', '_v4l2m2m', '_vulkan')
+
+    # For --preview, the hardware encoders to try, fastest first, and the largest preview size for hardware and
+    # software encoders. Each was chosen to make the encode at least 10x as fast as libx265 at crf 20 (preset medium)
+    # at 1080p. VideoToolbox at 960x540 was 16x as fast on an M1 Pro, with hardware decoding. libx265 ultrafast at
+    # 960x540 was only about 10x as fast, before counting the cost of decoding, so software encodes drop to 640x360.
+    PREVIEW_ENCODERS = ('hevc_videotoolbox', 'hevc_nvenc', 'hevc_vaapi')
+    PREVIEW_HARDWARE_DIMENSIONS = '960x540'
+    PREVIEW_SOFTWARE_DIMENSIONS = '640x360'
 
     # The encoder for name: a common one with known settings, or another one from the user's FFmpeg. Most software
     # encoders, such as libx264, libsvtav1 and libvpx-vp9, take -crf, so other encoders get video_quality as -crf.
@@ -161,6 +176,53 @@ class VideoEncoder:
 
         return VideoEncoder(name, quality_option='crf', default_quality=None, template_doc='')
 
+    # For --preview without --encoder: the first hardware encoder in PREVIEW_ENCODERS that works here, or libx265.
+    @staticmethod
+    def fastest_working():
+        available = available_encoders(CONFIG.ffmpeg)
+        for name in VideoEncoder.PREVIEW_ENCODERS:
+            if name in available and VideoEncoder.works(CONFIG.ffmpeg, name, CONFIG.device_for(name)):
+                return VIDEO_ENCODERS[name]
+
+        return VIDEO_ENCODERS['libx265']
+
+    # Whether the named encoder can encode a frame. FFmpeg lists hardware encoders that it was built with even when the
+    # computer has no such hardware, or its driver is missing, so the only way to know is to try one.
+    @staticmethod
+    @lru_cache
+    def works(ffmpeg_command, name, device):
+        encoder = VideoEncoder.named(name)
+        command = [ffmpeg_command, '-hide_banner', '-loglevel', 'error']
+        video_filter = 'format=yuv420p'
+        if encoder.upload_pixel_formats is not None:
+            command += ['-vaapi_device', device]
+            video_filter = f'format={encoder.upload_pixel_formats[0]},hwupload'
+        command += ['-f', 'lavfi', '-i', 'color=black:size=320x240:duration=0.1', '-vf', video_filter, '-frames:v', '1',
+            '-c:v', name]
+        if encoder.device_option is not None and device is not None:
+            command += [f'-{encoder.device_option}', device]
+        command += ['-f', 'null', '-']
+
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as error:
+            dprint(f'Cannot use {name} for the preview: {error}')
+            return False
+
+        if result.returncode != 0:
+            dprint(f'Cannot use {name} for the preview: {result.stderr.strip()}')
+
+        return result.returncode == 0
+
+    @property
+    def is_hardware(self):
+        return self.name.endswith(VideoEncoder.HARDWARE_SUFFIXES)
+
+    # The largest output size for --preview without -D.
+    @property
+    def preview_dimensions(self):
+        return VideoEncoder.PREVIEW_HARDWARE_DIMENSIONS if self.is_hardware else VideoEncoder.PREVIEW_SOFTWARE_DIMENSIONS
+
     # The pixel formats this encoder can be given.
     def pixel_formats(self, ffmpeg_command):
         if self.upload_pixel_formats is not None:
@@ -169,14 +231,17 @@ class VideoEncoder:
         return encoder_pixel_formats(ffmpeg_command, self.name)
 
     # FFmpeg output options for encoding pixel_format video at the given quality on the given device (None for the
-    # encoder's choice), capped at max_bitrate where the encoder honors a cap.
-    def encode_options(self, pixel_format, quality, max_bitrate, device):
+    # encoder's choice), capped at max_bitrate where the encoder honors a cap. A preview uses the faster settings.
+    def encode_options(self, pixel_format, quality, max_bitrate, device, preview=False):
         options = dict(self.options)
+        if preview:
+            options.update(self.preview_options)
         if quality is not None:
             options[self.quality_option] = quality
 
         # Hardware encoders were calibrated with the profile set explicitly. libx265 picks main10 by itself.
-        if self.name != 'libx265' and self.name in VIDEO_ENCODERS and parse_pixel_format(pixel_format)['depth'] == 10:
+        # libx264 calls its 10-bit profile high10, and picks it by itself too.
+        if self.is_hardware and self.name in VIDEO_ENCODERS and parse_pixel_format(pixel_format)['depth'] == 10:
             options['profile:v'] = 'main10'
 
         # The encoder reads frames the filters upload to the device, so it takes no software pixel format.
@@ -193,19 +258,19 @@ class VideoEncoder:
         return options
 
 VIDEO_ENCODERS = {encoder.name: encoder for encoder in (
-    VideoEncoder('libx265', quality_option='crf', default_quality=20,
+    VideoEncoder('libx265', quality_option='crf', default_quality=20, preview_options={'preset': 'ultrafast'},
         template_doc='libx265: software HEVC, the default. video_quality is the constant rate factor, from 0 to 51; '
             'lower is better quality and larger files. 20 gave the highest VMAF score on a video directly from an '
             'iPhone; lower values blew up the size without improving quality.'),
     # FFmpeg's H.265 guide says x265 at crf 28 looks like x264 at crf 23, which puts x265's 20 at about x264's 15-16.
-    VideoEncoder('libx264', quality_option='crf', default_quality=16,
+    VideoEncoder('libx264', quality_option='crf', default_quality=16, preview_options={'preset': 'ultrafast'},
         template_doc='libx264: software H.264, for players that can\'t play HEVC. video_quality is the constant rate '
             'factor, from 0 to 51; lower is better quality and larger files. 16 should roughly match libx265 at 20 '
             '(estimated from FFmpeg\'s guidance, not measured), with noticeably larger files. It was about 3x as fast '
             'as libx265 on an M1 Pro. HDR (10-bit) video stays 10-bit, which many devices, including Apple\'s, can\'t '
             'play as H.264.'),
     VideoEncoder('hevc_videotoolbox', quality_option='q:v', default_quality=65,
-        options={'prio_speed': 1}, cap_bitrate=False,
+        options={'prio_speed': 1}, cap_bitrate=False, preview_hwaccel='videotoolbox',
         template_doc='hevc_videotoolbox: Apple hardware HEVC, on macOS. video_quality is -q:v, from 1 to 100; '
             'higher is better quality and larger files. 65 roughly matches libx265 at 20, with files 234-390% of '
             'libx265\'s size on iPhone HDR clips (70 was needed for some SDR clips, at 163-214%). It was 6-12x as fast '
@@ -215,7 +280,7 @@ VIDEO_ENCODERS = {encoder.name: encoder for encoder in (
     # replaces an implicit ceiling of about 17-19 Mbps that NVENC otherwise applied.
     VideoEncoder('hevc_nvenc', quality_option='cq', default_quality=26,
         options={'preset': 'p6', 'tune': 'hq', 'rc': 'vbr', 'spatial-aq': 1, 'temporal-aq': 1, 'rc-lookahead': 32,
-            'bf': 3, 'b:v': 0}, device_example='0', device_option='gpu',
+            'bf': 3, 'b:v': 0}, device_example='0', device_option='gpu', preview_options={'preset': 'p1'},
         template_doc='hevc_nvenc: NVIDIA hardware HEVC. video_encoder_device chooses the GPU, numbered from 0; '
             'without it, NVENC picks. video_quality is -cq, from 1 to 51; lower is better quality and larger files. 26 roughly matches libx265 at 20, with files 107-210% of libx265\'s size on iPhone HDR '
             'clips. It was 5-10x as fast as libx265 on an RTX 2060 SUPER.'),
@@ -935,9 +1000,10 @@ def dprint(*args, **kwargs):
 
 # The output, as the sequence of clips that make it up. The output can be a video or audio-only.
 class Timeline(list):
-    # The encoders default to the configured video_encoder and audio_encoder.
+    # The encoders default to the configured video_encoder and audio_encoder, and dimensions_limit to max_dimensions. A
+    # preview picks its own video encoder and dimensions limit instead, unless they're given.
     def __init__(self, output_dir, requested_output_file, dimensions_limit, frame_rate_limit, encoder_name=None,
-            audio_encoder=None):
+            audio_encoder=None, preview=False):
         # "-o mp3" chooses only the container, and the filename is still generated.
         self._requested_container_extension = container_extension_only(requested_output_file)
         if self._requested_container_extension is not None:
@@ -949,12 +1015,18 @@ class Timeline(list):
             (os.getcwd() if requested_output_file is not None else CONFIG.expanded_output_dir)
         self._requested_output_file = requested_output_file
         self._output_file = None
-        self.dimensions_limit = dimensions_limit
         self.frame_rate_limit = frame_rate_limit
+        self.preview = preview
 
         if encoder_name is None:
-            encoder_name = CONFIG.video_encoder
+            encoder_name = VideoEncoder.fastest_working().name if preview else CONFIG.video_encoder
         self.video_encoder = VideoEncoder.named(encoder_name)
+
+        if dimensions_limit is None:
+            dimensions_limit = dimensions_type(
+                self.video_encoder.preview_dimensions if preview else CONFIG.max_dimensions)
+        self.dimensions_limit = dimensions_limit
+
         self.video_quality = CONFIG.quality_for(encoder_name)
         self.video_encoder_device = CONFIG.device_for(encoder_name)
         self.audio_encoder = audio_encoder if audio_encoder is not None else CONFIG.audio_encoder
@@ -2080,14 +2152,21 @@ def global_options_parser():
 
     global_group.add_argument('-F', '--frame-rate-limit', type=positive_float_type, default=60.0,
         help='Maximum frame rate.')
-    global_group.add_argument('-D', '--dimensions-limit', type=dimensions_type, default=CONFIG.max_dimensions,
+    global_group.add_argument('-D', '--dimensions-limit', type=dimensions_type, default=None,
         help='Maximum dimensions. .5 means 50%% as wide and tall; .5,1 means half as wide, full height; '
-          '16:9 means the largest possible video with that aspect ratio; 1280x720 means exactly that size')
-    global_group.add_argument('--encoder', default=CONFIG.video_encoder,
+          '16:9 means the largest possible video with that aspect ratio; 1280x720 means exactly that size. '
+          f'Default: {CONFIG.max_dimensions}, or for --preview, {VideoEncoder.PREVIEW_HARDWARE_DIMENSIONS} with a '
+          f'hardware encoder and {VideoEncoder.PREVIEW_SOFTWARE_DIMENSIONS} with a software one.')
+    global_group.add_argument('--preview', default=False, action='store_true',
+        help='Make a quick, lower-quality version to check the edits, at least 10x as fast as a normal encode. It '
+            'uses the first hardware encoder that works here (hevc_videotoolbox, hevc_nvenc or hevc_vaapi) with its '
+            'fastest settings, or libx265 at its fastest preset if there\'s none, and makes the video smaller. '
+            '--encoder and -D override its choices.')
+    global_group.add_argument('--encoder', default=None,
         help='Video encoder, such as libx265, hevc_videotoolbox, hevc_nvenc or hevc_vaapi. It uses video_quality from '
             'the configuration file if it\'s the configured video_encoder. Otherwise the common encoders use a '
             'quality that roughly matches libx265 at 20, and others use their own default. The configuration file '
-            'documents the common encoders. Default: %(default)s')
+            f'documents the common encoders. Default: {CONFIG.video_encoder}, or for --preview, ffswak\'s choice')
     global_group.add_argument('--audio-encoder', default=CONFIG.audio_encoder,
         help='Audio encoder for video containers and .m4a, such as aac, aac_at (macOS) or alac (lossless). '
             'Default: %(default)s')
@@ -2566,7 +2645,7 @@ def parse_arguments():
     validate_output_extension(global_parser, global_args.output_file)
 
     timeline = Timeline(global_args.output_dir, global_args.output_file, global_args.dimensions_limit,
-        global_args.frame_rate_limit, global_args.encoder, global_args.audio_encoder)
+        global_args.frame_rate_limit, global_args.encoder, global_args.audio_encoder, global_args.preview)
 
     dprint(f'Parsing remaining arguments {clips_argv}')
 
@@ -3201,7 +3280,13 @@ def build_video_encode_command(timeline):
 
     for clip in timeline:
         clip.encode_video_input = unique_input_file(clip.input_file)
-        f_input = ffmpeg.input(clip.encode_video_input)
+
+        # A preview decodes with the hardware where that was measured to help. FFmpeg falls back to software decoding
+        # for video the hardware can't decode.
+        input_options = {}
+        if timeline.preview and timeline.video_encoder.preview_hwaccel is not None:
+            input_options['hwaccel'] = timeline.video_encoder.preview_hwaccel
+        f_input = ffmpeg.input(clip.encode_video_input, **input_options)
 
         dprint(f'- Building video pipeline for clip {clip.index}')
 
@@ -3359,7 +3444,7 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
             encoder = timeline.video_encoder
             named_params['vcodec'] = encoder.name
             named_params.update(encoder.encode_options(timeline.max_pixel_format, timeline.video_quality,
-                timeline.max_video_bitrate, timeline.video_encoder_device))
+                timeline.max_video_bitrate, timeline.video_encoder_device, preview=timeline.preview))
             uploads_video = encoder.upload_pixel_formats is not None
 
             # Needed for thumbnails to work on Mac
@@ -4315,6 +4400,8 @@ def main():
     if timeline.max_video_bitrate is None:
         cprint(f'[violet]Audio will be {in_hms(timeline.output_duration)}')
     else:
+        if timeline.preview:
+            cprint(f'[violet]Previewing with {timeline.video_encoder.name}')
         cprint(f'[violet]Video will be {timeline.output_dims}, {in_hms(timeline.output_duration)}')
 
     encode_timeline(timeline)

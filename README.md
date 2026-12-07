@@ -13,6 +13,7 @@ Things you can do:
 * Crop to zoom in on part of a video
 * Color grade a video with a LUT, such as an underwater LUT pack for iPhone
 * Re-encode video using the HEVC encoder (h265), and audio using AAC
+* Make a quick, low-resolution preview to check edits before the full encode
 * Extract the audio from a video, or convert audio, as MP3, AAC, Opus, FLAC or WAV
 
 # Getting Started
@@ -88,6 +89,11 @@ The video encoder defaults to libx265 (software HEVC). The file has a commented-
 `video_quality` pair for each supported hardware encoder (Apple VideoToolbox, NVIDIA NVENC and VAAPI), with notes on
 their quality scales, speed and file size. Uncomment one pair to use it, or use `--encoder` to choose an encoder for
 one run.
+
+To check your edits before the full encode, add `--preview`. It makes a smaller, lower-quality video at least 10x as
+fast. ffswak picks the first hardware encoder that works on your computer (VideoToolbox, NVENC, then VAAPI) and limits
+the video to 960x540. Without one, it uses libx265's fastest preset at 640x360. Add `--encoder` or `-D` to override
+either choice.
 
 Settings left commented out follow any future changes to the built-in defaults. Your file isn't updated when the
 defaults change or settings are added, so ffswak keeps a read-only `config.default.toml` beside it that always shows the
@@ -236,7 +242,15 @@ Global-Only Options:
                         Maximum frame rate.
   -D, --dimensions-limit DIMENSIONS_LIMIT
                         Maximum dimensions. .5 means 50% as wide and tall; .5,1 means half as wide, full height; 16:9 means the largest possible video with that aspect
-                        ratio; 1280x720 means exactly that size
+                        ratio; 1280x720 means exactly that size. Default: 1920x1080, or for --preview, 960x540 with a hardware encoder and 640x360 with a software one.
+  --preview             Make a quick, lower-quality version to check the edits, at least 10x as fast as a normal encode. It uses the first hardware encoder that works
+                        here (hevc_videotoolbox, hevc_nvenc or hevc_vaapi) with its fastest settings, or libx265 at its fastest preset if there's none, and makes the
+                        video smaller. --encoder and -D override its choices.
+  --encoder ENCODER     Video encoder, such as libx265, hevc_videotoolbox, hevc_nvenc or hevc_vaapi. It uses video_quality from the configuration file if it's the
+                        configured video_encoder. Otherwise the common encoders use a quality that roughly matches libx265 at 20, and others use their own default. The
+                        configuration file documents the common encoders. Default: libx265, or for --preview, ffswak's choice
+  --audio-encoder AUDIO_ENCODER
+                        Audio encoder for video containers and .m4a, such as aac, aac_at (macOS) or alac (lossless). Default: aac
   -o, --output-file OUTPUT_FILE
                         Output file. The extension chooses the container: .mp4, .mov, .m4v or .mkv for video, or .m4a, .mp3, .opus, .flac or .wav for audio only (any
                         video is dropped). An extension alone, such as "-o mp3", chooses the container but keeps the generated filename. Relative paths use -O if

@@ -93,6 +93,24 @@ def test_hardware_encoder_options_avoid_known_pitfalls(app):
     assert options('libx265')['crf'] == 50
 
 
+@pytest.mark.parametrize('available,working,encoder,limit', [
+    ({'libx265', 'hevc_nvenc', 'hevc_vaapi'}, {'hevc_vaapi'}, 'hevc_vaapi', '960x540'),
+    ({'libx265', 'hevc_nvenc', 'hevc_vaapi'}, set(), 'libx265', '640x360'),
+])
+def test_preview_uses_the_first_working_hardware_encoder(app, monkeypatch, available, working, encoder, limit):
+    # FFmpeg lists hardware encoders that the computer can't use, so each is tried before it's chosen.
+    monkeypatch.setattr(app, 'available_encoders', lambda command: dict.fromkeys(available, 'hevc'))
+    monkeypatch.setattr(app.VideoEncoder, 'works', staticmethod(lambda command, name, device: name in working))
+    timeline = app.Timeline('/tmp', None, None, 24, preview=True)
+    assert timeline.video_encoder.name == encoder
+    assert str(timeline.dimensions_limit) == limit
+
+    # --encoder and -D override the preview's choices, and an explicit encoder isn't tried.
+    timeline = app.Timeline('/tmp', None, app.dimensions_type('1280x720'), 24, 'hevc_qsv', preview=True)
+    assert timeline.video_encoder.name == 'hevc_qsv' and str(timeline.dimensions_limit) == '1280x720'
+    assert str(app.Timeline('/tmp', None, None, 24, 'libx264', preview=True).dimensions_limit) == '640x360'
+
+
 def clip(app):
     return app.Clip(input_file='synthetic.mov', start=0, end=None, speedup=1,
                     volume=1, stabilize=False, tripod=None, interlace_test=False)
