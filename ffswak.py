@@ -3368,10 +3368,12 @@ def build_audio_encode_command(timeline):
             # Use anullsrc as a lavfi input (-f lavfi -i anullsrc=...), rather than
             # constructing a source node inside ffmpeg-python's filtergraph. This
             # generates the full silent segment without an intermediate audio file.
+            # Limit the duration with anullsrc's own option, not the input's -t. FFmpeg 9.1 hangs at 100% CPU when a
+            # -t limited anullsrc input is the first segment of an audio concat.
             silence = clip.audio_filters[0].options
             f_audio = ffmpeg.input(
-                f'anullsrc=r={silence["sample_rate"]}:cl={silence["channel_layout"]}',
-                f='lavfi', t=clip.output_duration).audio
+                f'anullsrc=r={silence["sample_rate"]}:cl={silence["channel_layout"]}:d={silence["duration"]}',
+                f='lavfi').audio
             audio_filters = clip.audio_filters[1:]
 
         dprint('    - Audio filters:')

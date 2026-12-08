@@ -59,16 +59,15 @@ class Media:
         """Use viewable H.264 by default; special formats must be requested explicitly."""
         path = self.directory / name
         height, width = frames.shape[1:3]
+        # Tag the frames with setparams. FFmpeg 9 ignores the encoder's -color_primaries and -color_trc options.
         codecs = {
             'h264': ['-c:v', 'libx264', '-crf', '10', '-pix_fmt', 'yuv420p',
-                     '-vf', 'scale=out_color_matrix=bt601:out_range=tv',
-                     '-colorspace', 'smpte170m', '-color_primaries', 'smpte170m',
-                     '-color_trc', 'smpte170m', '-color_range', 'tv',
+                     '-vf', 'scale=out_color_matrix=bt601:out_range=tv,'
+                     'setparams=color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m:range=tv',
                      '-tag:v', 'avc1', '-movflags', '+faststart+write_colr'],
             'prores10': ['-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le',
-                         '-vf', 'scale=out_color_matrix=bt709:out_range=tv',
-                         '-colorspace', 'bt709', '-color_primaries', 'bt709',
-                         '-color_trc', 'bt709', '-color_range', 'tv',
+                         '-vf', 'scale=out_color_matrix=bt709:out_range=tv,'
+                         'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv',
                          '-movflags', '+write_colr'],
         }
         codec = codecs[encoding]

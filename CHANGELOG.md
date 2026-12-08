@@ -5,6 +5,10 @@ and ffswak uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Joining clips no longer hangs with FFmpeg 9 when a clip has no audio, or when one input is audio-only.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added
