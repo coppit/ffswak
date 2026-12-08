@@ -1,32 +1,79 @@
 name: Package
 
+# macOS runs separately, in macos.yml, because its runners are scarce
+
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
   workflow_call:
+
+concurrency:
+  # A new push to a pull request cancels its older run, but runs on main all
+  # finish
+  group: package-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  build-and-install:
+  test:
+    name: Test on Python ${{ matrix.python-version }}
     runs-on: ubuntu-24.04
+    # A failure on Python's development version is worth knowing about, but
+    # shouldn't mark the build as broken
+    continue-on-error: ${{ matrix.prerelease }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12', '3.13', '3.14', '3.15']
+        prerelease: [false]
+        include:
+          - python-version: '3.16'
+            prerelease: true
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
+        id: python
         with:
-          python-version: '3.11'
+          python-version: ${{ matrix.python-version }}
+          allow-prereleases: ${{ matrix.prerelease }}
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
       - name: Install FFmpeg with stabilization support
         run: |
           sudo apt-get update
           sudo apt-get install --yes ffmpeg
-      - name: Install test and lint dependencies
-        run: uv sync --locked --group test --group lint
-      - name: Check source code
-        run: uv run --no-sync ruff check .
+      - name: Install test dependencies
+        env:
+          UV_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: uv sync --locked --group test
       - name: Run tests
         run: uv run --no-sync pytest
+
+  # Branch protection requires this job by name, so it stays one job with a
+  # fixed name, and it fails unless every supported Python version passed.
+  build-and-install:
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Confirm that the tests passed on every supported Python version
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          echo "Test jobs: $TEST_RESULT"
+          [ "$TEST_RESULT" = success ] || { echo "::error::Tests failed on a supported Python version"; exit 1; }
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+      - name: Install lint dependencies
+        run: uv sync --locked --group lint
+      - name: Check source code
+        run: uv run --no-sync ruff check .
       - run: uv build --no-sources
       - name: Install the built wheel in a clean environment
         run: |
