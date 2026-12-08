@@ -3368,8 +3368,8 @@ def build_audio_encode_command(timeline):
             # Use anullsrc as a lavfi input (-f lavfi -i anullsrc=...), rather than
             # constructing a source node inside ffmpeg-python's filtergraph. This
             # generates the full silent segment without an intermediate audio file.
-            # Limit the duration with anullsrc's own option, not the input's -t. FFmpeg 9.1 hangs at 100% CPU when a
-            # -t limited anullsrc input is the first segment of an audio concat.
+            # anullsrc's own duration option gives the exact number of samples. (FFmpeg 9.1's aac encoder can still hang
+            # on this silence when sound follows it; see check_aac_silence_hang.)
             silence = clip.audio_filters[0].options
             f_audio = ffmpeg.input(
                 f'anullsrc=r={silence["sample_rate"]}:cl={silence["channel_layout"]}:d={silence["duration"]}',
@@ -4362,6 +4362,41 @@ def check_stabilization_support(timeline):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+# The version FFmpeg reports, such as "9.1" or "N-128293-gb034eb5e7e" for a development build
+@lru_cache
+def ffmpeg_version(ffmpeg_command):
+    try:
+        result = subprocess.run([ffmpeg_command, '-version'], capture_output=True, text=True, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.exit(f'Cannot query the FFmpeg version: {error}')
+
+    match = re.match(r'ffmpeg version (\S+)', result.stdout)
+    return match.group(1) if match else ''
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# FFmpeg 9.1's native aac encoder can spin forever at 100% CPU on audio where digital silence is followed by sound
+# (https://code.ffmpeg.org/FFmpeg/FFmpeg/issues/25580). ffswak makes exactly that when it joins a clip that has no audio
+# with a later clip that has audio, so stop before encoding rather than hang.
+# TODO: Remove this check in December 2027, once FFmpeg releases with the fix are common. See TODO.md.
+def check_aac_silence_hang(timeline):
+    if timeline.max_audio_bitrate is None:
+        return
+
+    audio_encoder, _ = timeline.output_container.audio_encoding(timeline.audio_encoder)
+    if audio_encoder != 'aac' or not re.match(r'n?9\.1(\D|$)', ffmpeg_version(CONFIG.ffmpeg)):
+        return
+
+    for index, clip in enumerate(timeline):
+        if clip.audio_bitrate is None and any(later.audio_bitrate is not None for later in timeline[index + 1:]):
+            eprint(f'[red]Error[/]: {escape(os.path.basename(clip.input_file))} has no audio, and a later clip has '
+                'audio. FFmpeg 9.1\'s aac encoder can hang forever on silence followed by sound '
+                '(https://code.ffmpeg.org/FFmpeg/FFmpeg/issues/25580). Use another audio encoder, such as '
+                '--audio-encoder aac_at on a Mac, or another FFmpeg version.')
+            sys.exit(1)
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 # Warn about LUTs applied to a different kind of video than they're made for, and about HDR video that won't survive
 # into the output. Every video container ffswak writes can carry HDR color tags, so the container itself is never the
 # problem.
@@ -4408,6 +4443,7 @@ def main():
     timeline = parse_arguments()
     check_stabilization_support(timeline)
     check_dynamic_range(timeline)
+    check_aac_silence_hang(timeline)
 
     prepare(timeline)
 
