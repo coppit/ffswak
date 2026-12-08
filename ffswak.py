@@ -3368,9 +3368,11 @@ def build_audio_encode_command(timeline):
             # Use anullsrc as a lavfi input (-f lavfi -i anullsrc=...), rather than
             # constructing a source node inside ffmpeg-python's filtergraph. This
             # generates the full silent segment without an intermediate audio file.
+            # Give the source its own duration, so it ends even if FFmpeg doesn't
+            # apply the input's -t to a lavfi input.
             silence = clip.audio_filters[0].options
             f_audio = ffmpeg.input(
-                f'anullsrc=r={silence["sample_rate"]}:cl={silence["channel_layout"]}',
+                f'anullsrc=r={silence["sample_rate"]}:cl={silence["channel_layout"]}:d={silence["duration"]}',
                 f='lavfi', t=clip.output_duration).audio
             audio_filters = clip.audio_filters[1:]
 
