@@ -4,7 +4,7 @@ import sys
 
 import numpy as np
 import pytest
-from conftest import FPS, ROOT, run
+from conftest import FPS, ROOT, run, silence_join_options
 from test_video import quadrants, assert_timeline, assert_color, COLORS
 
 pytestmark = pytest.mark.integration
@@ -65,7 +65,7 @@ def test_join_with_missing_audio_preserves_silence_and_sync(media, audible_first
     silent = media.encode('silent.mov', quadrants())
     audible = media.mux_audio(media.encode('audible.mov', quadrants()), (660,))
     clips = [audible, silent] if audible_first else [silent, audible]
-    output = media.process('-T', '0', *clips)
+    output = media.process('-T', '0', *silence_join_options(), *clips)
     assert_timeline(media, output, 4, (320, 240))
     samples = media.audio(output)
     assert len(samples) / 48000 == pytest.approx(4, abs=.05)
@@ -79,7 +79,7 @@ def test_join_with_audio_only_input_creates_a_black_video_segment(media):
     audio_only = media.directory / 'audio-only.m4a'
     run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=48000:duration=2',
          '-c:a', 'aac', audio_only], cwd=media.directory)
-    output = media.process('-T', '0', visual, audio_only)
+    output = media.process('-T', '0', *silence_join_options(), visual, audio_only)
     assert_timeline(media, output, 4, (320, 240))
     frames = media.decode(output)
     for y, x, color in [(60, 80, 0), (60, 240, 1), (180, 80, 2), (180, 240, 3)]:

@@ -7,7 +7,10 @@ and ffswak uses [semantic versioning](https://semver.org/).
 
 ### Fixed
 
-- Joining clips no longer hangs with FFmpeg 9 when a clip has no audio, or when one input is audio-only.
+- With FFmpeg 9.1 and the `aac` audio encoder, joining a clip that has no audio with a later clip that has audio now
+  stops with an error that explains how to avoid it, instead of hanging forever. FFmpeg 9.1's `aac` encoder hangs on
+  silence followed by sound ([FFmpeg issue 25580](https://code.ffmpeg.org/FFmpeg/FFmpeg/issues/25580)). Use another
+  audio encoder, such as `aac_at` on a Mac, or another FFmpeg version.
 
 ## [0.3.0] - 2026-12-07
 

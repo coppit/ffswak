@@ -683,3 +683,30 @@ def test_size_estimate_is_disabled_for_short_or_multi_clip_videos(app, tmp_path)
     timeline = _estimator_video(app, tmp_path)
     timeline.append(SimpleNamespace(**{**vars(timeline[0]), 'index': 1}))
     assert not app.OutputSizeEstimator(timeline, _FakeTally()).enabled
+
+
+# TODO: Remove in December 2027, with check_aac_silence_hang. See TODO.md.
+@pytest.mark.parametrize('version, audio_encoder, audio_bitrates, hangs', [
+    ('9.1', 'aac', [None, 128000], True),
+    ('9.1-3ubuntu1', 'aac', [128000, None, 128000], True),
+    ('9.1', 'aac', [128000, None], False),
+    ('9.1', 'aac_at', [None, 128000], False),
+    ('9.0.2', 'aac', [None, 128000], False),
+    ('9.10', 'aac', [None, 128000], False),
+])
+def test_aac_silence_hang_check_stops_only_affected_joins(app, monkeypatch, version, audio_encoder, audio_bitrates,
+                                                          hangs):
+    messages = []
+    monkeypatch.setattr(app, 'ffmpeg_version', lambda ffmpeg_command: version)
+    monkeypatch.setattr(app, 'eprint', messages.append)
+    monkeypatch.setattr(app, 'CONFIG', app.Config())
+    timeline = timeline_for(app, output_file='out.mp4', audio_encoder=audio_encoder)
+    timeline.extend(SimpleNamespace(input_file=f'clip{index}.mov', audio_bitrate=audio_bitrate, video_bitrate=500000)
+                    for index, audio_bitrate in enumerate(audio_bitrates))
+    if hangs:
+        with pytest.raises(SystemExit):
+            app.check_aac_silence_hang(timeline)
+        assert 'has no audio' in messages[0] and '25580' in messages[0]
+    else:
+        app.check_aac_silence_hang(timeline)
+        assert messages == []

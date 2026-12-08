@@ -302,6 +302,13 @@ each clip). The whitelist includes GPS/location tags for personal-media use, so 
 a video if you do not want to disclose where it was recorded. Alternatively, remove location tags from
 `preserved_metadata_keys` in your [configuration file](#configuration). Run ffprobe on the input and output to compare metadata.
 
+FFmpeg 9.1's built-in `aac` encoder can hang forever, at 100% CPU, on audio where silence is followed by sound
+([FFmpeg issue 25580](https://code.ffmpeg.org/FFmpeg/FFmpeg/issues/25580), fixed in FFmpeg's development version). ffswak
+makes exactly that kind of audio when it joins a clip that has no audio with a later clip that has audio. With FFmpeg 9.1
+and the `aac` encoder, ffswak stops with an error instead of starting an encode that never finishes. To join such clips,
+choose another audio encoder, such as `--audio-encoder aac_at` on a Mac (or `audio_encoder = "aac_at"` in your
+[configuration file](#configuration)), or use another FFmpeg version.
+
 I add features as I need them. Feel free to suggest enhancements or report problems in the
 [issue tracker](https://github.com/coppit/ffswak/issues).
 

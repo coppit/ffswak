@@ -1,7 +1,9 @@
 """Real media helpers; all generated files and command logs live in pytest's temp dir."""
 import copy
+from functools import cache
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -32,6 +34,15 @@ def timeline_for(app, **global_args):
     defaults = dict(output_dir='/tmp', output_file=None, dimensions_limit=app.Dimensions(320, 240), frame_rate_limit=24,
                     encoder=None, audio_encoder='aac', preview=False)
     return app.Timeline(SimpleNamespace(**{**defaults, **global_args}))
+
+
+# ffswak refuses to join a clip without audio before one with audio when FFmpeg 9.1's aac encoder would hang on it (see
+# check_aac_silence_hang), so tests of such joins encode the audio with alac there.
+# TODO: Remove in December 2027, with check_aac_silence_hang. See TODO.md.
+@cache
+def silence_join_options():
+    version = subprocess.run(['ffmpeg', '-version'], capture_output=True, text=True).stdout
+    return ['--audio-encoder', 'alac'] if re.match(r'ffmpeg version n?9\.1(\D|$)', version) else []
 
 
 def run(command, *, cwd, data=None):
