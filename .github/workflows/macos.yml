@@ -1,0 +1,53 @@
+name: macOS
+
+# macOS runners are scarce on GitHub, and installing FFmpeg there takes a few
+# minutes, so this runs:
+#   - on every push to main
+#   - before every PyPI upload (publish.yml calls it)
+#   - on a pull request only once it has the "macos" label (add the label to
+#     run it; later pushes to the PR run it again while the label stays)
+#   - by hand from the Actions tab ("Run workflow", pick a branch)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  # A new push to a pull request cancels its older run, but runs on main all
+  # finish
+  group: macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Test on macOS
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+      # Homebrew's plain ffmpeg has no libvidstab, which the stabilization
+      # tests need
+      - name: Install FFmpeg with stabilization support
+        run: |
+          brew install ffmpeg-full
+          echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
+      - name: Show the FFmpeg build
+        run: |
+          command -v ffmpeg ffprobe
+          ffmpeg -hide_banner -version | head -n 1
+          ffmpeg -hide_banner -encoders | grep -E 'videotoolbox|aac_at' || true
+      - name: Install test dependencies
+        run: uv sync --locked --group test
+      - name: Run tests
+        run: uv run --no-sync pytest
