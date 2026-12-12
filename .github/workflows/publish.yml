@@ -54,6 +54,11 @@ jobs:
             || { echo "::error::CHANGELOG.md has no comparison link for [$version] at the bottom"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: uv build --no-sources
+      - name: Install the built wheel in a clean environment
+        run: |
+          uv venv /tmp/ffswak-smoke --python 3.11
+          uv pip install --python /tmp/ffswak-smoke/bin/python dist/*.whl
+          /tmp/ffswak-smoke/bin/ffswak --help
       - uses: actions/upload-artifact@v7
         with:
           name: dist

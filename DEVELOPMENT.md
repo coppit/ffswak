@@ -6,12 +6,14 @@ filed in its [issue tracker](https://github.com/coppit/ffswak/issues).
 ## Publishing a release
 
 The `Package` GitHub Actions workflow runs the test suite on every supported Python version (3.11 through 3.15), runs
-Ruff, builds the distribution, and installs its wheel in a clean environment. It runs on every push to `main`, on every
-pull request, and by hand from the Actions tab ("Run workflow"). A new push to a pull request cancels the pull request's
-older run. It also tests Python's next development version (currently 3.16), but a failure there doesn't fail the
-build. It installs FFmpeg on Ubuntu 24.04; the tests require stabilization support and fail if it is missing. These
-checks do not publish anything. Branch protection requires the `build-and-install` job, which fails unless the tests
-passed on every supported Python version, so keep that job's name when changing the workflow.
+Ruff, and checks the distribution: `check-manifest` fails when a tracked file is missing from the source distribution or
+it has a file that isn't tracked (list a tracked file that should stay out of it under `[tool.check-manifest]` in
+`pyproject.toml`), and `twine check` validates the metadata. It runs on every push to `main`, on every pull request, and
+by hand from the Actions tab ("Run workflow"). A new push to a pull request cancels the pull request's older run. It
+also tests Python's next development version (currently 3.16), but a failure there doesn't fail the build. It installs
+FFmpeg on Ubuntu 24.04; the tests require stabilization support and fail if it is missing. These checks do not publish
+anything. Branch protection requires the `build-and-install` job, which fails unless the tests passed on every supported
+Python version, so keep that job's name when changing the workflow.
 
 The `macOS` workflow runs the test suite on macOS with Homebrew's `ffmpeg-full`. GitHub's macOS runners are scarce and
 installing FFmpeg there takes a few minutes, so it runs only on pushes to `main`, before every release, and by hand from
@@ -20,17 +22,17 @@ while the label stays.
 
 The `Publish to PyPI` workflow builds and publishes when a tag named `v<version>` is pushed. It refuses to publish when
 the tag does not match the version in `pyproject.toml`, or when the top release in `CHANGELOG.md` is not that version
-with a date, or has no comparison link at the bottom. It calls the `Package` and `macOS` workflows and requires all
-their checks to pass before publishing. Merely changing the version in `pyproject.toml` and pushing a branch does not
-publish a release; you must push the Git tag separately. The project's PyPI trusted publisher is configured for
-`coppit/ffswak`, workflow `publish.yml`, and environment `pypi`. Publishing requires approval in that GitHub
-environment. After the upload, the workflow creates a GitHub release for the tag, with the version's `CHANGELOG.md`
-section as its notes and the wheel and source distribution attached.
+with a date, or has no comparison link at the bottom. It installs the built wheel in a clean environment and runs it. It
+calls the `Package` and `macOS` workflows and requires all their checks to pass before publishing. Merely changing the
+version in `pyproject.toml` and pushing a branch does not publish a release; you must push the Git tag separately. The
+project's PyPI trusted publisher is configured for `coppit/ffswak`, workflow `publish.yml`, and environment `pypi`.
+Publishing requires approval in that GitHub environment. After the upload, the workflow creates a GitHub release for the
+tag, with the version's `CHANGELOG.md` section as its notes and the wheel and source distribution attached.
 
 ## Manual package test
 
-The GitHub Actions workflow performs this check automatically. Run it locally before a release when you want to inspect
-the exact package that will be uploaded:
+The `Publish to PyPI` workflow performs this check automatically. Run it locally before a release when you want to
+inspect the exact package that will be uploaded:
 
 ```sh
 uv build --no-sources

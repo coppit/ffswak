@@ -1,0 +1,4 @@
+include CHANGELOG.md CONTRIBUTING.md DEVELOPMENT.md uv.lock
+graft docs
+graft tests
+global-exclude __pycache__ *.py[cod]
