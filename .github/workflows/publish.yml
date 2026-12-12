@@ -15,11 +15,18 @@ permissions:
   contents: read
 
 jobs:
+  # The called workflows look up earlier test results, which needs actions: read
   checks:
     uses: ./.github/workflows/package.yml
+    permissions:
+      actions: read
+      contents: read
 
   macos:
     uses: ./.github/workflows/macos.yml
+    permissions:
+      actions: read
+      contents: read
 
   build:
     name: Check versions and build the distribution
