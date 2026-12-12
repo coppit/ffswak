@@ -41,10 +41,30 @@ jobs:
           python-version: ${{ matrix.python-version }}
           allow-prereleases: ${{ matrix.prerelease }}
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+      # FFmpeg's packages are cached for each runner image, so most runs skip
+      # apt-get update and the download. needrestart is suspended because it
+      # takes seconds and has nothing to restart on a runner.
+      - name: Find the runner image
+        id: image
+        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - name: Restore FFmpeg's packages
+        id: ffmpeg-debs
+        uses: actions/cache@v6
+        with:
+          path: ~/ffmpeg-debs
+          key: ffmpeg-debs-${{ steps.image.outputs.version }}
       - name: Install FFmpeg with stabilization support
+        env:
+          CACHE_HIT: ${{ steps.ffmpeg-debs.outputs.cache-hit }}
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes ffmpeg
+          if [ "$CACHE_HIT" != true ]; then
+            sudo apt-get clean
+            sudo apt-get update
+            sudo apt-get install --yes --download-only ffmpeg
+            mkdir -p ~/ffmpeg-debs
+            cp /var/cache/apt/archives/*.deb ~/ffmpeg-debs/
+          fi
+          sudo NEEDRESTART_SUSPEND=1 apt-get install --yes ~/ffmpeg-debs/*.deb
       - name: Install test dependencies
         env:
           UV_PYTHON: ${{ steps.python.outputs.python-path }}
