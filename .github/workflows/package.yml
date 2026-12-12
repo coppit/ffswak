@@ -90,13 +90,15 @@ jobs:
         with:
           python-version: '3.11'
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
-      - name: Install lint dependencies
-        run: uv sync --locked --group lint
+      - name: Install lint and packaging dependencies
+        run: uv sync --locked --group lint --group package
       - name: Check source code
         run: uv run --no-sync ruff check .
+      # The built package is installed and run only in the release workflow.
+      # Here, fail on a tracked file missing from the source distribution, or
+      # a file in it that isn't tracked, and on metadata PyPI would reject.
+      - name: Check the source distribution's contents
+        run: uv run --no-sync check-manifest --no-build-isolation
       - run: uv build --no-sources
-      - name: Install the built wheel in a clean environment
-        run: |
-          uv venv /tmp/ffswak-smoke --python 3.11
-          uv pip install --python /tmp/ffswak-smoke/bin/python dist/*.whl
-          /tmp/ffswak-smoke/bin/ffswak --help
+      - name: Check the distribution metadata
+        run: uv run --no-sync twine check --strict dist/*

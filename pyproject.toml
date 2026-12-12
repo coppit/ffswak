@@ -34,6 +34,12 @@ test = [
     "pytest-xdist>=3.8,<4",
 ]
 lint = ["ruff>=0.16,<0.17"]
+package = [
+    "check-manifest>=0.51,<1",
+    # The build backend, so check-manifest can build the sdist without an isolated environment
+    "setuptools>=68",
+    "twine>=6,<7",
+]
 
 [tool.ruff]
 target-version = "py311"
@@ -46,4 +52,13 @@ testpaths = ["tests"]
 addopts = "-ra -n 4"
 markers = [
     "integration: generates, processes, and decodes real videos (requires ffmpeg and ffprobe)",
+]
+
+# Tracked files that stay out of the source distribution. check-manifest fails when any other tracked file is missing
+# from it, or when it has a file that isn't tracked.
+[tool.check-manifest]
+ignore = [
+    "TODO.md",
+    "smart_cut.txt",
+    "benchmarks/**",
 ]
