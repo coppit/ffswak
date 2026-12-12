@@ -19,8 +19,65 @@ permissions:
   contents: read
 
 jobs:
+  # Pull requests test the oldest and newest supported Python versions. A push
+  # to main tests every version, but skips a version that already passed on a
+  # pull request for the same tree (a passing job uploads a marker artifact
+  # named after it). Manual runs and releases test every version.
+  plan:
+    name: Plan the test matrix
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      include: ${{ steps.plan.outputs.include }}
+      tree: ${{ steps.plan.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Choose the Python versions to test
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          # Every supported Python version, plus the development version
+          ALL: >-
+            [{"python-version": "3.11", "prerelease": false},
+             {"python-version": "3.12", "prerelease": false},
+             {"python-version": "3.13", "prerelease": false},
+             {"python-version": "3.14", "prerelease": false},
+             {"python-version": "3.15", "prerelease": false},
+             {"python-version": "3.16", "prerelease": true}]
+          PULL_REQUEST_VERSIONS: '["3.11", "3.15"]'
+        run: |
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT" = pull_request ]; then
+            include="$(jq -c --argjson versions "$PULL_REQUEST_VERSIONS" \
+                         'map(select(."python-version" as $v | $versions | index($v)))' <<< "$ALL")"
+          elif [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            include='[]'
+
+            while read -r entry; do
+              version="$(jq -r '."python-version"' <<< "$entry")"
+
+              if .github/scripts/passed-before "tested-$tree-py$version"; then
+                echo "Python $version already passed on this tree"
+              else
+                include="$(jq -c --argjson entry "$entry" '. + [$entry]' <<< "$include")"
+              fi
+            done < <(jq -c '.[]' <<< "$ALL")
+          else
+            include="$(jq -c . <<< "$ALL")"
+          fi
+
+          echo "Testing: $include"
+          echo "include=$include" >> "$GITHUB_OUTPUT"
+
   test:
     name: Test on Python ${{ matrix.python-version }}
+    needs: plan
+    if: needs.plan.outputs.include != '[]'
     runs-on: ubuntu-24.04
     # A failure on Python's development version is worth knowing about, but
     # shouldn't mark the build as broken
@@ -28,11 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.11', '3.12', '3.13', '3.14', '3.15']
-        prerelease: [false]
-        include:
-          - python-version: '3.16'
-            prerelease: true
+        include: ${{ fromJSON(needs.plan.outputs.include) }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -51,20 +104,32 @@ jobs:
         run: uv sync --locked --group test
       - name: Run tests
         run: uv run --no-sync pytest
+      - name: Record that the tests passed on this tree
+        run: echo "$GITHUB_SHA" > tested.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tested-${{ needs.plan.outputs.tree }}-py${{ matrix.python-version }}
+          path: tested.txt
+          retention-days: 14
+          overwrite: true
 
   # Branch protection requires this job by name, so it stays one job with a
-  # fixed name, and it fails unless every supported Python version passed.
+  # fixed name, and it fails unless every Python version it planned passed.
+  # The test jobs are skipped when every version already passed on this tree.
   build-and-install:
-    needs: test
+    needs: [plan, test]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - name: Confirm that the tests passed on every supported Python version
         env:
+          PLAN_RESULT: ${{ needs.plan.result }}
           TEST_RESULT: ${{ needs.test.result }}
         run: |
-          echo "Test jobs: $TEST_RESULT"
-          [ "$TEST_RESULT" = success ] || { echo "::error::Tests failed on a supported Python version"; exit 1; }
+          echo "Plan: $PLAN_RESULT  Test jobs: $TEST_RESULT"
+          [ "$PLAN_RESULT" = success ] || { echo "::error::Planning the test matrix failed"; exit 1; }
+          [ "$TEST_RESULT" = success ] || [ "$TEST_RESULT" = skipped ] \
+            || { echo "::error::Tests failed on a supported Python version"; exit 1; }
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:

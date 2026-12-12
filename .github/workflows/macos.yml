@@ -7,6 +7,8 @@ name: macOS
 #   - on a pull request only once it has the "macos" label (add the label to
 #     run it; later pushes to the PR run it again while the label stays)
 #   - by hand from the Actions tab ("Run workflow", pick a branch)
+# A push to main skips the tests when they already passed on a pull request
+# for the same tree (the passing job uploads a marker artifact named after it).
 
 on:
   push:
@@ -26,9 +28,37 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Check for an earlier pass
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      passed: ${{ steps.plan.outputs.passed }}
+      tree: ${{ steps.plan.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Look for this tree's marker
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ] \
+             && .github/scripts/passed-before "tested-$tree-macos"; then
+            echo "The macOS tests already passed on this tree"
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          fi
+
   macos:
     name: Test on macOS
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos')
+    needs: plan
+    if: needs.plan.outputs.passed != 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -51,3 +81,11 @@ jobs:
         run: uv sync --locked --group test
       - name: Run tests
         run: uv run --no-sync pytest
+      - name: Record that the tests passed on this tree
+        run: echo "$GITHUB_SHA" > tested.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tested-${{ needs.plan.outputs.tree }}-macos
+          path: tested.txt
+          retention-days: 14
+          overwrite: true
