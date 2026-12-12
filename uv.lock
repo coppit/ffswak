@@ -356,6 +356,7 @@ lint = [
 ]
 package = [
     { name = "check-manifest" },
+    { name = "setuptools" },
     { name = "twine" },
 ]
 test = [
@@ -377,6 +378,7 @@ requires-dist = [
 lint = [{ name = "ruff", specifier = ">=0.16,<0.17" }]
 package = [
     { name = "check-manifest", specifier = ">=0.51,<1" },
+    { name = "setuptools", specifier = ">=68" },
     { name = "twine", specifier = ">=6,<7" },
 ]
 test = [

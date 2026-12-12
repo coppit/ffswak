@@ -78,7 +78,7 @@ jobs:
       # Here, fail on a tracked file missing from the source distribution, or
       # a file in it that isn't tracked, and on metadata PyPI would reject.
       - name: Check the source distribution's contents
-        run: uv run --no-sync check-manifest
+        run: uv run --no-sync check-manifest --no-build-isolation
       - run: uv build --no-sources
       - name: Check the distribution metadata
         run: uv run --no-sync twine check --strict dist/*

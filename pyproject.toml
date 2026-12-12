@@ -36,6 +36,8 @@ test = [
 lint = ["ruff>=0.16,<0.17"]
 package = [
     "check-manifest>=0.51,<1",
+    # The build backend, so check-manifest can build the sdist without an isolated environment
+    "setuptools>=68",
     "twine>=6,<7",
 ]
 
