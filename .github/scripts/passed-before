@@ -1,0 +1,12 @@
+#!/bin/bash
+# Succeeds when a workflow run in this repository uploaded the marker artifact named $1 and it hasn't expired. A job
+# uploads its marker after passing, naming it after the tested tree, so a later run on the same tree can skip that
+# job. Runs from forks don't count, since a fork's pull request can change what its workflow uploads. Needs GH_TOKEN
+# with actions: read.
+
+set -euo pipefail
+
+count="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts" -f name="$1" \
+           --jq "[.artifacts[] | select(.expired | not)
+                  | select(.workflow_run.head_repository_id == $GITHUB_REPOSITORY_ID)] | length")"
+[ "$count" -gt 0 ]

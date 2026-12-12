@@ -7,16 +7,20 @@ filed in its [issue tracker](https://github.com/coppit/ffswak/issues).
 
 The `Package` GitHub Actions workflow runs the test suite on every supported Python version (3.11 through 3.15), runs
 Ruff, builds the distribution, and installs its wheel in a clean environment. It runs on every push to `main`, on every
-pull request, and by hand from the Actions tab ("Run workflow"). A new push to a pull request cancels the pull request's
-older run. It also tests Python's next development version (currently 3.16), but a failure there doesn't fail the
-build. It installs FFmpeg on Ubuntu 24.04; the tests require stabilization support and fail if it is missing. These
-checks do not publish anything. Branch protection requires the `build-and-install` job, which fails unless the tests
-passed on every supported Python version, so keep that job's name when changing the workflow.
+pull request, and by hand from the Actions tab ("Run workflow"). A pull request tests only the oldest and newest
+supported versions. A push to `main` tests every version, but skips each one that already passed on a pull request for
+the same tree: a passing test job uploads a marker artifact named after `git rev-parse HEAD^{tree}`, kept for 14 days.
+So after a pull request merges, `main` usually tests only the versions the pull request didn't. Manual runs and releases
+test every version. A new push to a pull request cancels the pull request's older run. It also tests Python's next
+development version (currently 3.16), but a failure there doesn't fail the build. It installs FFmpeg on Ubuntu 24.04;
+the tests require stabilization support and fail if it is missing. These checks do not publish anything. Branch
+protection requires the `build-and-install` job, which fails unless the tests passed on every Python version the run
+planned, so keep that job's name when changing the workflow.
 
 The `macOS` workflow runs the test suite on macOS with Homebrew's `ffmpeg-full`. GitHub's macOS runners are scarce and
 installing FFmpeg there takes a few minutes, so it runs only on pushes to `main`, before every release, and by hand from
-the Actions tab. To run it on a pull request, add the `macos` label to the pull request; later pushes run it again
-while the label stays.
+the Actions tab. To run it on a pull request, add the `macos` label to the pull request; later pushes run it again while
+the label stays. When it passed on a pull request, the push to `main` for the same tree skips it.
 
 The `Publish to PyPI` workflow builds and publishes when a tag named `v<version>` is pushed. It refuses to publish when
 the tag does not match the version in `pyproject.toml`, or when the top release in `CHANGELOG.md` is not that version
