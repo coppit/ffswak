@@ -17,7 +17,7 @@ if sys.version_info < (MIN_PYTHON_MAJOR, MIN_PYTHON_MINOR):
 import argparse, atexit, copy, datetime, itertools, json, math, os, random, re, select, shlex, shutil, signal
 import subprocess, tempfile, textwrap, threading, time, tomllib
 from dataclasses import dataclass, field, fields
-from enum import Enum
+from enum import StrEnum
 from fractions import Fraction as FractionBase
 from functools import cache, cached_property, lru_cache
 from importlib.metadata import PackageNotFoundError, version
@@ -270,7 +270,7 @@ class VideoEncoder:
 
     # Hardware encoders were calibrated with the profile set explicitly. libx265 picks main10 by itself.
     # libx264 calls its 10-bit profile high10, and picks it by itself too.
-    if self.is_hardware and self.name in VIDEO_ENCODERS and parse_pixel_format(pixel_format)['depth'] == 10:
+    if self.is_hardware and self.name in VIDEO_ENCODERS and parse_pixel_format(pixel_format).depth == 10:
       options['profile:v'] = 'main10'
 
     # The encoder reads frames the filters upload to the device, so it takes no software pixel format.
@@ -520,9 +520,9 @@ class Config:
     except FileNotFoundError:
       return cls()
     except tomllib.TOMLDecodeError as e:
-      raise ConfigError(f"{path} is not valid TOML: {e}")
+      raise ConfigError(f"{path} is not valid TOML: {e}") from e
     except OSError as e:
-      raise ConfigError(f"Cannot read {path}: {e.strerror}")
+      raise ConfigError(f"Cannot read {path}: {e.strerror}") from e
 
     config_fields = {config_field.name: config_field for config_field in fields(cls)}
 
@@ -557,7 +557,7 @@ class Config:
       try:
         dimensions_type(getattr(config, name))
       except argparse.ArgumentTypeError as e:
-        raise ConfigError(f"{name} in {path}: {e}")
+        raise ConfigError(f"{name} in {path}: {e}") from e
 
     return config
 
@@ -810,7 +810,7 @@ class Dimensions:
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-class DimensionLimitType(Enum):
+class DimensionLimitType(StrEnum):
   PIXELS = 'pixels'
   RELATIVE = 'relative'
   ASPECT = 'aspect'
@@ -912,14 +912,14 @@ class Fraction(FractionBase):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-class CropType(Enum):
+class CropType(StrEnum):
   ASPECT = 'aspect'
   FRACTION = 'fraction'
   PIXELS = 'pixels'
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-class InterlaceType(Enum):
+class InterlaceType(StrEnum):
   PROGRESSIVE = 'progressive'
   TFF = 'tff'
   BFF = 'bff'
@@ -961,16 +961,17 @@ class Crop:
   #---------------------------------------------------------------------------------------------------------------------
 
   def __str__(self):
-    if self.type == CropType.ASPECT:
-      sep = ':'
-    elif self.type == CropType.FRACTION:
-      sep = ','
-    elif self.type == CropType.PIXELS:
-      sep = 'x'
-    else:
-      raise AssertionError(f"Unknown crop type {self.type}")
+    match self.type:
+      case CropType.ASPECT:
+        sep = ':'
+      case CropType.FRACTION:
+        sep = ','
+      case CropType.PIXELS:
+        sep = 'x'
+      case _:
+        raise AssertionError(f"Unknown crop type {self.type}")
 
-    return f"[{self.type.value} {self.width}{sep}{self.height} {self.x}{self.y}]"
+    return f"[{self.type} {self.width}{sep}{self.height} {self.x}{self.y}]"
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -1487,13 +1488,13 @@ class Timeline(list):
 
     # If every input has the same canonical format, preserve it exactly. This includes harmless layout
     # canonicalizations such as NV12 -> yuv420p and RGB24 -> gbrp; neither changes chroma sampling or bit depth.
-    output_formats = {p['output_format'] for p in parsed}
+    output_formats = {p.output_format for p in parsed}
     if len(output_formats) == 1:
       output_format = output_formats.pop()
     else:
       # Use the richest common representation when all inputs share a color family. Increasing subsampling or
       # bit depth does not discard samples, although it can increase the encoded file size and encoder workload.
-      families = {p['family'] for p in parsed}
+      families = {p.family for p in parsed}
       if len(families) == 1:
         family = families.pop()
       else:
@@ -1506,8 +1507,8 @@ class Timeline(list):
         family = 'yuv'
 
       # Take the maximum of each
-      max_sub = max(p['subsampling'] for p in parsed)
-      max_depth = max(p['depth'] for p in parsed)
+      max_sub = max(p.subsampling for p in parsed)
+      max_depth = max(p.depth for p in parsed)
       # Prefer little-endian storage for high-bit-depth formats. This is a byte-order conversion, not a
       # bit-depth reduction, so choosing it does not lose image information.
       endian = 'le' if max_depth > 8 else ''
@@ -1541,11 +1542,11 @@ class Timeline(list):
 
     # First try to find an encoder-supported format from the same color family.
     candidates = [candidate for candidate in parsed_candidates
-                  if candidate[1]['family'] == computed_format['family']]
+                  if candidate[1].family == computed_format.family]
 
     # If that fails, fall back to yuv
     if not candidates:
-      candidates = [candidate for candidate in parsed_candidates if candidate[1]['family'] == 'yuv']
+      candidates = [candidate for candidate in parsed_candidates if candidate[1].family == 'yuv']
 
     if not candidates:
       sys.exit(f"Cannot select a pixel format for encoder {self.video_encoder.name!r}: "
@@ -1555,23 +1556,23 @@ class Timeline(list):
     # bit-depth reduction, and finally minimizes any remaining layout difference. This fallback can still lose
     # quality when no supported format retains the requested chroma or bit depth.
     output_format, selected_format = min(candidates, key=lambda candidate: (
-        max(0, computed_format['subsampling'] - candidate[1]['subsampling']),
-        max(0, computed_format['depth'] - candidate[1]['depth']),
-        abs(computed_format['subsampling'] - candidate[1]['subsampling']),
-        abs(computed_format['depth'] - candidate[1]['depth'])))
+        max(0, computed_format.subsampling - candidate[1].subsampling),
+        max(0, computed_format.depth - candidate[1].depth),
+        abs(computed_format.subsampling - candidate[1].subsampling),
+        abs(computed_format.depth - candidate[1].depth)))
 
     losses = []
 
-    if computed_format['family'] == 'yuva':
-      if selected_format['family'] != 'yuva':
+    if computed_format.family == 'yuva':
+      if selected_format.family != 'yuva':
         losses += ['discard alpha']
-    elif selected_format['family'] != computed_format['family']:
+    elif selected_format.family != computed_format.family:
       losses += ['convert the color model']
 
-    if selected_format['subsampling'] < computed_format['subsampling']:
+    if selected_format.subsampling < computed_format.subsampling:
       losses += ['reduce chroma detail']
 
-    if selected_format['depth'] < computed_format['depth']:
+    if selected_format.depth < computed_format.depth:
       losses += ['reduce bit depth']
 
     if losses:
@@ -1583,7 +1584,7 @@ class Timeline(list):
         loss_description = ', '.join(losses[:-1]) + f", and {losses[-1]}"
 
       warn_once(f"[yellow1]WARNING[/]: {self.video_encoder.name} cannot encode "
-                f"{computed_format['output_format']}. Using {output_format}, which may {loss_description}.")
+                f"{computed_format.output_format}. Using {output_format}, which may {loss_description}.")
 
     return output_format
 
@@ -2013,6 +2014,17 @@ class Clip:
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+# family is yuv, yuvj, yuva, gray or gbr. subsampling is 444, 422, 420 or 400. endian is 'le', 'be', or '' for
+# 8-bit formats. output_format is the planar, little-endian format to convert to without losing anything.
+class PixelFormat(NamedTuple):
+  family: str
+  subsampling: int
+  depth: int
+  endian: str
+  output_format: str
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 def parse_pixel_format(format_string):
   # These formats use a packed or semi-planar memory layout. Each maps to a planar format with the same
   # color model, chroma sampling, and bit depth, so this canonicalization itself does not reduce quality.
@@ -2041,8 +2053,7 @@ def parse_pixel_format(format_string):
 
   if format_string in packed_formats:
     family, subs, depth, endian, output_format = packed_formats[format_string]
-    return {'family': family, 'subsampling': subs, 'depth': depth, 'endian': endian,
-            'output_format': output_format}
+    return PixelFormat(family, subs, depth, endian, output_format)
 
   pattern = re.compile(r'^(yuvj?|yuva)(\d{3})p(\d+)?(le|be)?$')
 
@@ -2056,13 +2067,7 @@ def parse_pixel_format(format_string):
     # Prefer little-endian high-bit-depth planes. Byte order is only a memory-layout detail, so
     # converting big-endian input to little-endian preserves every sample.
     output_format = format_string if endian != 'be' else f"{family}{subs}p{depth}le"
-    return {
-        'family': family,
-        'subsampling': int(subs),
-        'depth': depth,
-        'endian': endian,
-        'output_format': output_format
-    }
+    return PixelFormat(family, int(subs), depth, endian, output_format)
 
   m = re.match(r'^gbrp(\d+)?(le|be)?$', format_string)
 
@@ -2074,13 +2079,7 @@ def parse_pixel_format(format_string):
   depth = int(depth) if depth else 8
   endian = endian or ''
 
-  return {
-      'family': 'gbr',
-      'subsampling': 444,
-      'depth': depth,
-      'endian': endian,
-      'output_format': f"gbrp{depth}le" if endian == 'be' else format_string
-  }
+  return PixelFormat('gbr', 444, depth, endian, f"gbrp{depth}le" if endian == 'be' else format_string)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2189,7 +2188,7 @@ def detect_interlacing(interlace_test, input_file):
 
   if interlace_type in (InterlaceType.TFF, InterlaceType.BFF):
     try:
-      pullup_type, _ = run_idet(input_file, f"setfield={interlace_type.value},pullup,idet")
+      pullup_type, _ = run_idet(input_file, f"setfield={interlace_type},pullup,idet")
     except ValueError as e:
       cprint(f"[red]Error during pullup interlace test[/]: {e}")
       sys.exit(1)
@@ -2205,7 +2204,7 @@ def detect_interlacing(interlace_test, input_file):
     return interlace_type
 
   if interlace_type in (InterlaceType.TFF, InterlaceType.BFF):
-    cprint(f"Detected {interlace_type.value.upper()} interlacing in {input_file} ({count_summary}). "
+    cprint(f"Detected {interlace_type.upper()} interlacing in {input_file} ({count_summary}). "
            "Continuing in 10 seconds. CTRL-c to abort.")
 
     time.sleep(10)
@@ -2394,7 +2393,7 @@ def dimensions_type(arg_value):
     return DimensionLimit(limit_type, width, height)
   except (TypeError, ValueError, OverflowError):
     raise argparse.ArgumentTypeError(f'Invalid dimensions format: "{arg_value}". Expected format is ".5", '
-                                     '".5,1", "16:9", or "1280x720"')
+                                     '".5,1", "16:9", or "1280x720"') from None
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2424,7 +2423,7 @@ def crop_size_type(arg_value):
     return (crop_type, width, height)
   except (TypeError, ValueError, OverflowError):
     raise argparse.ArgumentTypeError(f'Invalid crop format: "{arg_value}". '
-                                     'Expected format is ".5", ".5,.9", "16:9", or "1280x720"')
+                                     'Expected format is ".5", ".5,.9", "16:9", or "1280x720"') from None
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2453,7 +2452,7 @@ def crop_location_type(arg_value):
     return (x, y)
   except ValueError:
     raise argparse.ArgumentTypeError(f'Invalid crop location: "{arg_value}". Expected format is "lt", "ct", '
-                                     '"rt", "lm", "cm", "rm", "lb", "cb", "rb", or "x,y"')
+                                     '"rt", "lm", "cm", "rm", "lb", "cb", "rb", or "x,y"') from None
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2461,7 +2460,7 @@ def nonnegative_time_type(arg_value):
   try:
     return in_seconds(arg_value)
   except (TypeError, ValueError, OverflowError):
-    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, non-negative time.')
+    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, non-negative time.') from None
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2563,7 +2562,7 @@ def time_range_type(arg_value):
   except ValueError:
     raise argparse.ArgumentTypeError(f'Invalid time range format: "{arg_value}". Expected format is start-end, '
                                      "where the times are as described in the help, or empty to indicate the "
-                                     "start or end of the video")
+                                     "start or end of the video") from None
 
   return TimeRange(start, end)
 
@@ -2597,7 +2596,7 @@ def positive_int_type(arg_value):
     if value <= 0:
       raise ValueError
   except ValueError:
-    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a positive integer.')
+    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a positive integer.') from None
 
   return value
 
@@ -2607,7 +2606,7 @@ def positive_float_type(arg_value):
   try:
     value = float(arg_value)
   except (TypeError, ValueError, OverflowError):
-    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, positive number.')
+    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, positive number.') from None
 
   if not math.isfinite(value) or value <= 0:
     raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, positive number.')
@@ -2620,7 +2619,7 @@ def nonnegative_float_type(arg_value):
   try:
     value = float(arg_value)
   except (TypeError, ValueError, OverflowError):
-    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, non-negative number.')
+    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, non-negative number.') from None
 
   if not math.isfinite(value) or value < 0:
     raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, non-negative number.')
@@ -2633,7 +2632,7 @@ def rotation_type(arg_value):
   try:
     angle = float(arg_value)
   except (TypeError, ValueError, OverflowError):
-    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite number of degrees.')
+    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite number of degrees.') from None
 
   if not math.isfinite(angle):
     raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite number of degrees.')
@@ -3007,23 +3006,21 @@ def compute_deinterlace(clip):
   if clip.interlace_type not in (InterlaceType.TFF, InterlaceType.BFF):
     return []
 
-  return [Filter('yadif', [], {'parity': clip.interlace_type.value})]
+  return [Filter('yadif', [], {'parity': clip.interlace_type})]
 
 #-----------------------------------------------------------------------------------------------------------------------
 
 def compute_rotation(clip):
   # Clockwise 90 degrees
-  if clip.rotate == 0:
-    return []
-
-  if clip.rotate == 90:
-    return [Filter('transpose', [], {'dir': 'clock'})]
-
-  if clip.rotate == 270:
-    return [Filter('transpose', [], {'dir': 'cclock'})]
-
-  if clip.rotate == 180:
-    return [Filter('transpose', [], {'dir': 'cclock'}), Filter('transpose', [], {'dir': 'cclock'})]
+  match clip.rotate:
+    case 0:
+      return []
+    case 90:
+      return [Filter('transpose', [], {'dir': 'clock'})]
+    case 270:
+      return [Filter('transpose', [], {'dir': 'cclock'})]
+    case 180:
+      return [Filter('transpose', [], {'dir': 'cclock'}), Filter('transpose', [], {'dir': 'cclock'})]
 
   # Here we go. Thanks to ChatGPT for helping me finish the initial derivation.
   in_angle = clip.rotate % 180
@@ -3064,40 +3061,43 @@ def compute_crop(crop):
   if crop.width == 1 and crop.height == 1 and crop.type == CropType.FRACTION:
     return []
 
-  if crop.x == 'l':
-    x_pos = '0'
-  elif crop.x == 'c':
-    x_pos = '(iw-ow)/2'
-  elif crop.x == 'r':
-    x_pos = 'iw-ow'
-  else:
-    # it's a fractional offset
-    x_pos = f"(iw-ow)*{crop.x}"
+  match crop.x:
+    case 'l':
+      x_pos = '0'
+    case 'c':
+      x_pos = '(iw-ow)/2'
+    case 'r':
+      x_pos = 'iw-ow'
+    case _:
+      # it's a fractional offset
+      x_pos = f"(iw-ow)*{crop.x}"
 
-  if crop.y == 't':
-    y_pos = '0'
-  elif crop.y == 'm':
-    y_pos = '(ih-oh)/2'
-  elif crop.y == 'b':
-    y_pos = 'ih-oh'
-  else:
-    # it's a fractional offset
-    y_pos = f"(ih-oh)*{crop.y}"
+  match crop.y:
+    case 't':
+      y_pos = '0'
+    case 'm':
+      y_pos = '(ih-oh)/2'
+    case 'b':
+      y_pos = 'ih-oh'
+    case _:
+      # it's a fractional offset
+      y_pos = f"(ih-oh)*{crop.y}"
 
   # Make it even for the encoder. Round down
-  if crop.type == CropType.PIXELS:
-    width = f"trunc({crop.width}/2)*2"
-    height = f"trunc({crop.height}/2)*2"
-  elif crop.type == CropType.ASPECT:
-    ar = crop.aspect_ratio
+  match crop.type:
+    case CropType.PIXELS:
+      width = f"trunc({crop.width}/2)*2"
+      height = f"trunc({crop.height}/2)*2"
+    case CropType.ASPECT:
+      ar = crop.aspect_ratio
 
-    width = f"trunc((if(gte(iw/ih,{ar}),ih*{ar},iw))/2)*2"
-    height = f"trunc((if(gte(iw/ih,{ar}),ih,iw/{ar}))/2)*2"
-  elif crop.type == CropType.FRACTION:
-    width = f"trunc({crop.width}*iw/2)*2"
-    height = f"trunc({crop.height}*ih/2)*2"
-  else:
-    raise AssertionError(f"Unknown crop type {crop.type}")
+      width = f"trunc((if(gte(iw/ih,{ar}),ih*{ar},iw))/2)*2"
+      height = f"trunc((if(gte(iw/ih,{ar}),ih,iw/{ar}))/2)*2"
+    case CropType.FRACTION:
+      width = f"trunc({crop.width}*iw/2)*2"
+      height = f"trunc({crop.height}*ih/2)*2"
+    case _:
+      raise AssertionError(f"Unknown crop type {crop.type}")
 
   return [Filter('crop', [], {'w': width, 'h': height, 'x': x_pos, 'y': y_pos})]
 
@@ -3174,7 +3174,7 @@ def compute_lut(clip):
     return []
 
   pixel_format = parse_pixel_format(clip.pixel_format)
-  is_rgb = pixel_format['family'] == 'gbr'
+  is_rgb = pixel_format.family == 'gbr'
 
   # Let scale read the matrix from the frames when ffprobe didn't report it.
   matrix = {} if clip.color_space in (None, 'unknown') else {'in_color_matrix': clip.color_space}
@@ -3188,12 +3188,12 @@ def compute_lut(clip):
               Filter('lut3d', [], {'file': clip.lut, 'interp': 'tetrahedral'})]
 
   if is_rgb:
-    filters += [Filter('format', [], {'pix_fmts': pixel_format['output_format']})]
+    filters += [Filter('format', [], {'pix_fmts': pixel_format.output_format})]
   else:
     out_matrix = {} if not matrix else {'out_color_matrix': clip.color_space}
-    out_range = 'full' if pixel_format['family'] == 'yuvj' else 'limited'
+    out_range = 'full' if pixel_format.family == 'yuvj' else 'limited'
     filters += [Filter('scale', [], {**out_matrix, 'out_range': out_range}),
-                Filter('format', [], {'pix_fmts': pixel_format['output_format']})]
+                Filter('format', [], {'pix_fmts': pixel_format.output_format})]
 
   tags = {name: value for name, value in (('color_primaries', clip.color_primaries),
                                           ('color_trc', clip.color_transfer), ('colorspace', clip.color_space))
@@ -3217,7 +3217,7 @@ def compute_color(clip, timeline):
   matrices = [item.color_space for item in visual_clips]
   sdr_matrices = {'bt709', 'bt470bg', 'smpte170m', 'smpte240m', 'fcc'}
   if (len(set(matrices)) > 1 and all(matrix in sdr_matrices for matrix in matrices)
-      and all(parse_pixel_format(item.pixel_format)['family'] in ('yuv', 'yuvj', 'yuva')
+      and all(parse_pixel_format(item.pixel_format).family in ('yuv', 'yuvj', 'yuva')
               for item in visual_clips)):
     target = matrices[0]
     return [Filter('scale', [], {'in_color_matrix': clip.color_space, 'out_color_matrix': target,
@@ -3225,7 +3225,7 @@ def compute_color(clip, timeline):
             Filter('format', [], {'pix_fmts': timeline.max_pixel_format}),
             Filter('setparams', [], {'colorspace': target, 'range': 'limited'})]
 
-  if clip_pxl_fmt['family'] == video_pxl_fmt['family']:
+  if clip_pxl_fmt.family == video_pxl_fmt.family:
     return []
 
   return [Filter('scale', [], {'out_range': 'limited'})]
@@ -3565,14 +3565,10 @@ def parse_to_dtu(iso8601_time):
     if not iso8601_time.endswith('Z'):
       raise ValueError(f"Input time string must end with 'Z': {iso8601_time}")
 
-    # Remove the 'Z' to allow strptime to parse the date/time components
-    dt_str_no_z = iso8601_time.rstrip('Z')
-
     try:
-      dt_naive = datetime.datetime.strptime(dt_str_no_z, '%Y-%m-%dT%H:%M:%S.%f')
-      return dt_naive.replace(tzinfo=datetime.UTC)
+      return datetime.datetime.fromisoformat(iso8601_time)
     except ValueError as e:
-      raise ValueError(f"Could not parse time string '{iso8601_time}'. Original error: {e}")
+      raise ValueError(f"Could not parse time string '{iso8601_time}'. Original error: {e}") from e
 
   raise ValueError("unknown time format")
 
@@ -4618,7 +4614,7 @@ def check_dynamic_range(timeline):
               "clips will have the wrong brightness and colors.")
 
   output_format = timeline.max_pixel_format
-  if parse_pixel_format(output_format)['depth'] < 10:
+  if parse_pixel_format(output_format).depth < 10:
     warn_once(f"[yellow1]WARNING[/]: The output will be {output_format}, which has too few bits for HDR video, "
               f"so it will show banding. Use a video_encoder that supports 10-bit video, such as libx265.")
 
