@@ -26,6 +26,7 @@ from pprint import pformat
 from typing import NamedTuple
 
 import ffmpeg, humanize, psutil
+from ffmpeg.common.schema import StreamType
 from rich.console import Console
 from rich.highlighter import ReprHighlighter
 from rich.markup import escape
@@ -1835,7 +1836,7 @@ class Clip:
       # Get the streams information
       streams = probe_result.get('streams', [])
 
-    except ffmpeg.Error as e:
+    except ffmpeg.FFMpegExecuteError as e:
       cprint(f"[red]Error probing file[/]: {e.stderr.decode('utf-8')}")
       sys.exit(1)
 
@@ -2969,7 +2970,7 @@ def compute_trim(clip, video_or_audio, kind, skip_stabilization=False):
   trim_filters = []
 
   trim_filters += [Filter(f"{prefix}trim", [], trim_params)]
-  trim_filters += [Filter(f"{prefix}setpts", ['PTS-STARTPTS'], {})]
+  trim_filters += [Filter(f"{prefix}setpts", [], {'expr': 'PTS-STARTPTS'})]
 
   return trim_filters
 
@@ -2979,7 +2980,7 @@ def compute_video_speedup(clip):
   if clip.speedup == 1.0:
     return []
 
-  return [Filter('setpts', [f"PTS/{clip.speedup}"], {})]
+  return [Filter('setpts', [], {'expr': f"PTS/{clip.speedup}"})]
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2989,15 +2990,15 @@ def compute_audio_speedup(clip):
 
   # atempo only works between 0.5 and 2.0
   while speedup < 0.5:
-    filters += [Filter('atempo', [0.5], {})]
+    filters += [Filter('atempo', [], {'tempo': 0.5})]
     speedup /= 0.5
 
   while speedup > 2.0:
-    filters += [Filter('atempo', [2], {})]
+    filters += [Filter('atempo', [], {'tempo': 2})]
     speedup /= 2
 
   if speedup != 1.0:
-    filters += [Filter('atempo', [speedup], {})]
+    filters += [Filter('atempo', [], {'tempo': speedup})]
 
   return filters
 
@@ -3055,8 +3056,8 @@ def compute_rotation(clip):
   ogar = math.radians(clip.rotate)
 
   # Make it even for the encoder, rounding up
-  return [Filter('rotate', [ogar], {'ow': f"ceil(rotw({ogar})/2)*2", 'oh': f"ceil(roth({ogar})/2)*2"}),
-          Filter('pad', ['iw+2', 'ih+2'], {})] + compute_crop(crop)
+  return [Filter('rotate', [], {'angle': ogar, 'ow': f"ceil(rotw({ogar})/2)*2", 'oh': f"ceil(roth({ogar})/2)*2"}),
+          Filter('pad', [], {'width': 'iw+2', 'height': 'ih+2'})] + compute_crop(crop)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3112,7 +3113,7 @@ def compute_reverse(is_reversed, video_or_audio):
   reverse_filters = []
 
   reverse_filters += [Filter(f"{prefix}reverse", [], {})]
-  reverse_filters += [Filter(f"{prefix}setpts", ['PTS-STARTPTS'], {})]
+  reverse_filters += [Filter(f"{prefix}setpts", [], {'expr': 'PTS-STARTPTS'})]
 
   return reverse_filters
 
@@ -3132,7 +3133,7 @@ def compute_timebase(timeline):
   if len(timeline) == 1:
     return []
 
-  return [Filter('settb', ['AVTB'], {})]
+  return [Filter('settb', [], {'expr': 'AVTB'})]
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3255,7 +3256,8 @@ def compute_unsharp(clip):
     return []
 
   # Recommended by vid.stab documentation
-  return [Filter('unsharp', [5, 5, 0.8, 3, 3, 0.4], {})]
+  return [Filter('unsharp', [], {'luma_msize_x': 5, 'luma_msize_y': 5, 'luma_amount': 0.8,
+                             'chroma_msize_x': 3, 'chroma_msize_y': 3, 'chroma_amount': 0.4})]
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3287,7 +3289,7 @@ def compute_volume(clip):
   if clip.volume == 1:
     return []
 
-  return [Filter('volume', [clip.volume], {})]
+  return [Filter('volume', [], {'volume': clip.volume})]
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3390,13 +3392,15 @@ atexit.register(_temporary_files.cleanup)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# Workaround for https://github.com/kkroening/ffmpeg-python/issues/880
-def unique_input_file(input_file):
-  temp_file = _temporary_files.create(input_file)
+# typed-ffmpeg identifies nodes by their contents, so inputs of the same file with the same options become one -i,
+# whose streams feed every clip that uses them.
+def apply_filter(streams, video_filter, stream_type):
+  assert not video_filter.args, f"{video_filter.name} must use named options"
 
-  Path(temp_file).symlink_to(os.path.abspath(input_file))
+  apply = ffmpeg.vfilter if stream_type == StreamType.video else ffmpeg.afilter
 
-  return temp_file
+  return apply(*streams, name=video_filter.name, input_typings=(stream_type,) * len(streams),
+               **video_filter.options)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3406,17 +3410,17 @@ def build_prep_command(timeline, skip_stabilization=False):
   f_outputs = []
 
   for clip in timeline:
-    f_input = ffmpeg.input(unique_input_file(clip.input_file))
+    f_input = ffmpeg.input(clip.input_file)
 
     if clip.video_filters:
       f_video = f_input.video
 
       for v_filter in clip.video_filters:
-        f_video = ffmpeg.filter(f_video, v_filter.name, *v_filter.args, **v_filter.options)
+        f_video = apply_filter([f_video], v_filter, StreamType.video)
 
       # For prep runs, dump output and don't add encoding options. Also add metadata so that I can know which
       # ffmpeg stream is which
-      f_outputs += [ffmpeg.output(f_video, '-', **{'metadata:s:v:0': f"clip={clip.index}"}, f='null')]
+      f_outputs += [f_video.output(filename='-', f='null', extra_options={'metadata:s:v:0': f"clip={clip.index}"})]
 
   return f_outputs
 
@@ -3442,7 +3446,7 @@ def build_video_encode_command(timeline):
   f_previous_video = None
 
   for clip in timeline:
-    clip.encode_video_input = unique_input_file(clip.input_file)
+    clip.encode_video_input = clip.input_file
 
     # A preview decodes with the hardware where that was measured to help, on the encoder's GPU. FFmpeg falls back
     # to software decoding for video the hardware can't decode.
@@ -3454,7 +3458,7 @@ def build_video_encode_command(timeline):
       if timeline.video_encoder.device_option is not None and timeline.video_encoder_device is not None:
         input_options['hwaccel_device'] = timeline.video_encoder_device
 
-    f_input = ffmpeg.input(clip.encode_video_input, **input_options)
+    f_input = ffmpeg.input(clip.encode_video_input, extra_options=input_options)
 
     dprint(f"- Building video pipeline for clip {clip.index}")
 
@@ -3472,7 +3476,7 @@ def build_video_encode_command(timeline):
 
       f_video = ffmpeg.input(blank_video_filename).video
 
-      video_filters = ([Filter('setpts', [f"PTS*{clip.output_duration}"], {})] +
+      video_filters = ([Filter('setpts', [], {'expr': f"PTS*{clip.output_duration}"})] +
                        compute_fps(timeline, clip, timeline.max_avg_frame_rate) + compute_timebase(timeline) +
                        clip.video_filters[1:])
 
@@ -3480,7 +3484,7 @@ def build_video_encode_command(timeline):
     dprint(pformat(video_filters), prefix='      ')
 
     for v_filter in video_filters:
-      f_video = ffmpeg.filter(f_video, v_filter.name, *v_filter.args, **v_filter.options)
+      f_video = apply_filter([f_video], v_filter, StreamType.video)
 
     # Transitions
     if f_previous_video is not None:
@@ -3488,14 +3492,15 @@ def build_video_encode_command(timeline):
       dprint(pformat(clip.video_transition_filter), prefix='    ')
 
       transition = clip.video_transition_filter
-      f_video = ffmpeg.filter([f_previous_video, f_video], transition.name, *transition.args,
-                              **transition.options)
+      f_video = apply_filter([f_previous_video, f_video], transition, StreamType.video)
 
     f_previous_video = f_video
 
   # Encoders that take hardware frames get the video uploaded to the device, in the pixel format chosen for it.
   if timeline.video_encoder.upload_pixel_formats is not None:
-    f_previous_video = f_previous_video.filter('format', pix_fmts=timeline.max_pixel_format).filter('hwupload')
+    f_previous_video = apply_filter([f_previous_video], Filter('format', [], {'pix_fmts': timeline.max_pixel_format}),
+                                    StreamType.video)
+    f_previous_video = apply_filter([f_previous_video], Filter('hwupload', [], {}), StreamType.video)
 
   return f_previous_video
 
@@ -3505,7 +3510,7 @@ def build_audio_encode_command(timeline):
   f_previous_audio = None
 
   for clip in timeline:
-    clip.encode_audio_input = unique_input_file(clip.input_file)
+    clip.encode_audio_input = clip.input_file
     f_input = ffmpeg.input(clip.encode_audio_input)
 
     dprint(f"- Building audio pipeline for clip {clip.index}")
@@ -3517,7 +3522,7 @@ def build_audio_encode_command(timeline):
     if not clip.audio_filters or clip.audio_filters[0].name != 'anullsrc':
       dprint(f"  - Audio: Using input file {clip.input_file}", paths=[clip.input_file])
 
-      f_audio = f_input[f"a:{clip.audio_stream_index}"]
+      f_audio = f_input.audio_stream(clip.audio_stream_index)
       audio_filters = clip.audio_filters
     else:
       dprint("  - Audio: Generating silence from a lavfi input")
@@ -3537,7 +3542,7 @@ def build_audio_encode_command(timeline):
     dprint(pformat(audio_filters), prefix='      ')
 
     for a_filter in audio_filters:
-      f_audio = ffmpeg.filter(f_audio, a_filter.name, *a_filter.args, **a_filter.options)
+      f_audio = apply_filter([f_audio], a_filter, StreamType.audio)
 
     # Transitions
     if f_previous_audio is not None:
@@ -3545,8 +3550,7 @@ def build_audio_encode_command(timeline):
       dprint(pformat(clip.audio_transition_filter), prefix='      ')
 
       transition = clip.audio_transition_filter
-      f_audio = ffmpeg.filter([f_previous_audio, f_audio], transition.name, *transition.args,
-                              **transition.options)
+      f_audio = apply_filter([f_previous_audio, f_audio], transition, StreamType.audio)
 
     f_previous_audio = f_audio
 
@@ -3640,16 +3644,16 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
       named_params['acodec'] = audio_encoder
 
       if audio_bitrate is not None:
-        named_params['audio_bitrate'] = audio_bitrate
+        named_params['b:a'] = audio_bitrate
 
   if timeline.output_container.ffmpeg_format is not None:
-    named_params['format'] = timeline.output_container.ffmpeg_format
+    named_params['f'] = timeline.output_container.ffmpeg_format
 
-  f_output = ffmpeg.output(*input_streams, timeline.output_file, **named_params)
+  f_output = ffmpeg.output(*input_streams, filename=timeline.output_file, extra_options=named_params)
 
   # The hwupload filter added by build_video_encode_command uploads to this device. Only VAAPI uploads.
   if uploads_video:
-    f_output = f_output.global_args('-vaapi_device', timeline.video_encoder_device)
+    f_output = f_output.global_args(extra_options={'vaapi_device': timeline.video_encoder_device})
 
   return f_output
 
@@ -3658,7 +3662,7 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
 def build_encode_command(timeline):
   build_av_filters(timeline, 'encode', skip_stabilization=False)
 
-  dprint("Using ffmpeg-python to build the ffmpeg encode command line")
+  dprint("Using typed-ffmpeg to build the ffmpeg encode command line")
 
   f_previous_video = build_video_encode_command(timeline) if timeline.max_video_bitrate is not None else None
   f_previous_audio = build_audio_encode_command(timeline)
@@ -3668,7 +3672,7 @@ def build_encode_command(timeline):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def add_output_metadata_options(command, output_file, metadata):
-  # ffmpeg-python models output options as a dictionary, but FFmpeg needs one repeated -metadata:g option per tag.
+  # typed-ffmpeg models output options as a dictionary, but FFmpeg needs one repeated -metadata:g option per tag.
   # Insert those narrowly scoped options after graph construction and immediately before the output filename.
   output_index = command.index(output_file)
   metadata_options = []
@@ -3681,7 +3685,7 @@ def add_output_metadata_options(command, output_file, metadata):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def compile_output_command(f_output, timeline, overwrite_output=False):
-  command = ffmpeg.compile(f_output, overwrite_output=overwrite_output)
+  command = f_output.compile(overwrite_output=overwrite_output or None)
   return add_output_metadata_options(command, timeline.output_file, timeline.output_metadata)
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -3694,12 +3698,12 @@ def build_copy_command(timeline):
   # Ignore the transpose filter. We'll handle it in metadata instead with the -display_rotation argument to the run
   # command
   # This is the reverse of what the user specified. Positive values are *counter-clockwise*
-  params = {'filename': unique_input_file(clip.input_file)}
+  input_options = {}
 
   if clip.rotate:
-    params['display_rotation'] = int(-(-clip.presentation_rotation + clip.rotate))
+    input_options['display_rotation'] = int(-(-clip.presentation_rotation + clip.rotate))
 
-  f_input = ffmpeg.input(**params)
+  f_input = ffmpeg.input(clip.input_file, extra_options=input_options)
 
   dprint(f"- Building video pipeline for clip {clip.index}")
 
@@ -4267,7 +4271,7 @@ def prepare(timeline):
              "Stabilization may be ineffective. Consider using a longer clip.")
 
   f_outputs = build_prep_command(timeline)
-  command = ffmpeg.compile(f_outputs)
+  command = ffmpeg.merge_outputs(*f_outputs).compile()
 
   dprint_command("Preparation command", command)
 
@@ -4277,7 +4281,7 @@ def prepare(timeline):
   if _debug and longest_duration_stabilization > 0:
     dprint("<Skipping long-running stabilization analysis for debug mode.>")
     f_outputs = build_prep_command(timeline, skip_stabilization=True)
-    command = ffmpeg.compile(f_outputs)
+    command = ffmpeg.merge_outputs(*f_outputs).compile()
 
     dprint_command("Running this preparation command", command)
 

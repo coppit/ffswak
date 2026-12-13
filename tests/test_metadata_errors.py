@@ -207,7 +207,7 @@ def test_output_metadata_treats_missing_values_as_dont_care(app):
 
 def test_compiled_output_command_repeats_each_metadata_option(app):
   timeline = SimpleNamespace(output_file='output.mp4', output_metadata={'title': 'A title', 'artist': 'An artist'})
-  output = app.ffmpeg.output(app.ffmpeg.input('input.mp4').video, timeline.output_file)
+  output = app.ffmpeg.output(app.ffmpeg.input('input.mp4').video, filename=timeline.output_file)
 
   command = app.compile_output_command(output, timeline)
   output_index = command.index(timeline.output_file)
