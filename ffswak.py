@@ -61,6 +61,8 @@ class OutputContainer:
     hvc1_tag: bool = False
     ffmpeg_format: str | None = None
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     # The encoder and bitrate for audio that can't be stream-copied. A container that names no encoder uses
     # default_encoder, the chosen audio encoder, and the configured audio_bitrate.
     def audio_encoding(self, default_encoder):
@@ -69,11 +71,17 @@ class OutputContainer:
 
         return self.audio_encoder, self.audio_bitrate
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def can_copy_audio_codec(self, codec):
         return self.audio_copy_codecs is None or codec in self.audio_copy_codecs
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def can_copy_video_codec(self, codec):
         return self.video_copy_codecs is None or codec in self.video_copy_codecs
+
+#-----------------------------------------------------------------------------------------------------------------------
 
 # The containers ffswak can write, by output filename extension. Omitted properties take the defaults in
 # OutputContainer.
@@ -83,25 +91,25 @@ class OutputContainer:
 OUTPUT_CONTAINERS = {container.extension: container for container in (
     # Video containers. These use the chosen video and audio encoders, and the configured audio_bitrate.
     OutputContainer('.mp4', audio_copy_codecs={'aac', 'alac'},
-        video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'vp9'}, hvc1_tag=True),
+                    video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'vp9'}, hvc1_tag=True),
     OutputContainer('.mov', audio_copy_codecs={'aac', 'alac'},
-        video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'prores'}, hvc1_tag=True),
+                    video_copy_codecs={'h264', 'hevc', 'mpeg4', 'av1', 'prores'}, hvc1_tag=True),
     # .m4v can contain HEVC in an MP4 container, but FFmpeg's extension guessing selects the legacy iPod muxer, which
     # rejects HEVC.
     OutputContainer('.m4v', audio_copy_codecs={'aac', 'alac'}, video_copy_codecs={'h264', 'hevc', 'mpeg4'},
-        hvc1_tag=True, ffmpeg_format='mp4'),
+                    hvc1_tag=True, ffmpeg_format='mp4'),
     OutputContainer('.mkv', audio_copy_codecs=None, video_copy_codecs=None),
 
     # Audio-only containers
     OutputContainer('.m4a', audio_only=True, audio_copy_codecs={'aac', 'alac'}),
     OutputContainer('.mp3', audio_only=True, audio_encoder='libmp3lame', audio_bitrate='192k',
-        audio_copy_codecs={'mp3'}),
+                    audio_copy_codecs={'mp3'}),
     OutputContainer('.opus', audio_only=True, audio_encoder='libopus', audio_bitrate='128k',
-        audio_copy_codecs={'opus'}),
+                    audio_copy_codecs={'opus'}),
     OutputContainer('.flac', audio_only=True, audio_encoder='flac', audio_bitrate=None, lossless=True,
-        audio_copy_codecs={'flac'}),
+                    audio_copy_codecs={'flac'}),
     OutputContainer('.wav', audio_only=True, audio_encoder='pcm_s16le', audio_bitrate=None, lossless=True,
-        audio_copy_codecs={'pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le'}),
+                    audio_copy_codecs={'pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le'}),
 )}
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -127,8 +135,8 @@ HDR_TRANSFERS = {
 # scale. Those defaults and notes come from docs/encode-speed-testing.md, measured in December 2026. Its properties:
 #
 # - quality_option: The FFmpeg option that video_quality sets.
-# - default_quality: Used when video_quality isn't set. Roughly matches libx265 at crf 20. None leaves the quality to the
-#   encoder's own default.
+# - default_quality: Used when video_quality isn't set. Roughly matches libx265 at crf 20. None leaves the quality to
+#   the encoder's own default.
 # - options: Other FFmpeg options, the ones the quality was calibrated with.
 # - cap_bitrate: Cap the bitrate at the source's with -maxrate, so that the quality setting can't balloon the file.
 #   VideoToolbox ignores -q:v when -maxrate is set and switches to bitrate control, so it gets no cap.
@@ -164,6 +172,8 @@ class VideoEncoder:
     # For --preview, the hardware encoders to try, fastest first.
     PREVIEW_ENCODERS = ('hevc_videotoolbox', 'hevc_nvenc', 'hevc_vaapi')
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     # The encoder for name: a common one with known settings, or another one from the user's FFmpeg. Most software
     # encoders, such as libx264, libsvtav1 and libvpx-vp9, take -crf, so other encoders get video_quality as -crf.
     @staticmethod
@@ -173,15 +183,20 @@ class VideoEncoder:
 
         return VideoEncoder(name, quality_option='crf', default_quality=None, template_doc='')
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     # For --preview without --encoder: the first hardware encoder in PREVIEW_ENCODERS that works here, or libx265.
     @staticmethod
     def fastest_working():
         available = available_encoders(CONFIG.ffmpeg)
+
         for name in VideoEncoder.PREVIEW_ENCODERS:
             if name in available and VideoEncoder.works(CONFIG.ffmpeg, name, CONFIG.device_for(name)):
                 return VIDEO_ENCODERS[name]
 
         return VIDEO_ENCODERS['libx265']
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     # Whether the named encoder can encode a frame. FFmpeg lists hardware encoders that it was built with even when the
     # computer has no such hardware, or its driver is missing, so the only way to know is to try one.
@@ -191,34 +206,44 @@ class VideoEncoder:
         encoder = VideoEncoder.named(name)
         command = [ffmpeg_command, '-hide_banner', '-loglevel', 'error']
         video_filter = 'format=yuv420p'
+
         if encoder.upload_pixel_formats is not None:
             command += ['-vaapi_device', device]
-            video_filter = f'format={encoder.upload_pixel_formats[0]},hwupload'
+            video_filter = f"format={encoder.upload_pixel_formats[0]},hwupload"
+
         command += ['-f', 'lavfi', '-i', 'color=black:size=320x240:duration=0.1', '-vf', video_filter, '-frames:v', '1',
-            '-c:v', name]
+                    '-c:v', name]
+
         if encoder.device_option is not None and device is not None:
-            command += [f'-{encoder.device_option}', device]
+            command += [f"-{encoder.device_option}", device]
+
         command += ['-f', 'null', '-']
 
         try:
             result = subprocess.run(command, capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as error:
-            dprint(f'Cannot use {name} for the preview: {error}')
+            dprint(f"Cannot use {name} for the preview: {error}")
             return False
 
         if result.returncode != 0:
-            dprint(f'Cannot use {name} for the preview: {result.stderr.strip()}')
+            dprint(f"Cannot use {name} for the preview: {result.stderr.strip()}")
 
         return result.returncode == 0
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     @property
     def is_hardware(self):
         return self.name.endswith(VideoEncoder.HARDWARE_SUFFIXES)
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     # The largest output size for --preview without -D.
     @property
     def preview_dimensions(self):
         return CONFIG.preview_hardware_dimensions if self.is_hardware else CONFIG.preview_software_dimensions
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     # The pixel formats this encoder can be given.
     def pixel_formats(self, ffmpeg_command):
@@ -227,12 +252,16 @@ class VideoEncoder:
 
         return encoder_pixel_formats(ffmpeg_command, self.name)
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     # FFmpeg output options for encoding pixel_format video at the given quality on the given device (None for the
     # encoder's choice), capped at max_bitrate where the encoder honors a cap. A preview uses the faster settings.
     def encode_options(self, pixel_format, quality, max_bitrate, device, preview=False):
         options = dict(self.options)
+
         if preview:
             options.update(self.preview_options)
+
         if quality is not None:
             options[self.quality_option] = quality
 
@@ -254,46 +283,55 @@ class VideoEncoder:
 
         return options
 
+#-----------------------------------------------------------------------------------------------------------------------
+
 VIDEO_ENCODERS = {encoder.name: encoder for encoder in (
     VideoEncoder('libx265', quality_option='crf', default_quality=20, preview_options={'preset': 'ultrafast'},
-        template_doc='libx265: software HEVC, the default. video_quality is the constant rate factor, from 0 to 51; '
-            'lower is better quality and larger files. 20 gave the highest VMAF score on a video directly from an '
-            'iPhone; lower values blew up the size without improving quality.'),
+                 template_doc="libx265: software HEVC, the default. video_quality is the constant rate factor, from 0 "
+                              "to 51; lower is better quality and larger files. 20 gave the highest VMAF score on a "
+                              "video directly from an iPhone; lower values blew up the size without improving "
+                              "quality."),
     # FFmpeg's H.265 guide says x265 at crf 28 looks like x264 at crf 23, which puts x265's 20 at about x264's 15-16.
     VideoEncoder('libx264', quality_option='crf', default_quality=16, preview_options={'preset': 'ultrafast'},
-        template_doc='libx264: software H.264, for players that can\'t play HEVC. video_quality is the constant rate '
-            'factor, from 0 to 51; lower is better quality and larger files. 16 should roughly match libx265 at 20 '
-            '(estimated from FFmpeg\'s guidance, not measured), with noticeably larger files. It was about 3x as fast '
-            'as libx265 on an M1 Pro. HDR (10-bit) video stays 10-bit, which many devices, including Apple\'s, can\'t '
-            'play as H.264.'),
+                 template_doc="libx264: software H.264, for players that can't play HEVC. video_quality is the "
+                              "constant rate factor, from 0 to 51; lower is better quality and larger files. 16 "
+                              "should roughly match libx265 at 20 (estimated from FFmpeg's guidance, not measured), "
+                              "with noticeably larger files. It was about 3x as fast as libx265 on an M1 Pro. HDR "
+                              "(10-bit) video stays 10-bit, which many devices, including Apple's, can't play as "
+                              "H.264."),
     VideoEncoder('hevc_videotoolbox', quality_option='q:v', default_quality=65,
-        options={'prio_speed': 1}, cap_bitrate=False, preview_hwaccel='videotoolbox',
-        template_doc='hevc_videotoolbox: Apple hardware HEVC, on macOS. video_quality is -q:v, from 1 to 100; '
-            'higher is better quality and larger files. 65 roughly matches libx265 at 20, with files 234-390% of '
-            'libx265\'s size on iPhone HDR clips (70 was needed for some SDR clips, at 163-214%). It was 6-12x as fast '
-            'as libx265 on an M1 Pro. Its bitrate isn\'t capped at the source\'s, since a cap turns off its quality '
-            'mode.'),
+                 options={'prio_speed': 1}, cap_bitrate=False, preview_hwaccel='videotoolbox',
+                 template_doc="hevc_videotoolbox: Apple hardware HEVC, on macOS. video_quality is -q:v, from 1 to "
+                              "100; higher is better quality and larger files. 65 roughly matches libx265 at 20, with "
+                              "files 234-390% of libx265's size on iPhone HDR clips (70 was needed for some SDR "
+                              "clips, at 163-214%). It was 6-12x as fast as libx265 on an M1 Pro. Its bitrate isn't "
+                              "capped at the source's, since a cap turns off its quality mode."),
     # -b:v 0 keeps NVENC's default bitrate target from limiting -cq. The explicit -maxrate (the source's bitrate)
     # replaces an implicit ceiling of about 17-19 Mbps that NVENC otherwise applied.
     VideoEncoder('hevc_nvenc', quality_option='cq', default_quality=26,
-        options={'preset': 'p6', 'tune': 'hq', 'rc': 'vbr', 'spatial-aq': 1, 'temporal-aq': 1, 'rc-lookahead': 32,
-            'bf': 3, 'b:v': 0}, device_example='0', device_option='gpu', preview_options={'preset': 'p1'},
-        preview_hwaccel='cuda',
-        template_doc='hevc_nvenc: NVIDIA hardware HEVC. video_encoder_device chooses the GPU, numbered from 0; '
-            'without it, NVENC picks. video_quality is -cq, from 1 to 51; lower is better quality and larger files. 26 roughly matches libx265 at 20, with files 107-210% of libx265\'s size on iPhone HDR '
-            'clips. It was 5-10x as fast as libx265 on an RTX 2060 SUPER.'),
+                 options={'preset': 'p6', 'tune': 'hq', 'rc': 'vbr', 'spatial-aq': 1, 'temporal-aq': 1,
+                          'rc-lookahead': 32, 'bf': 3, 'b:v': 0},
+                 device_example='0', device_option='gpu', preview_options={'preset': 'p1'}, preview_hwaccel='cuda',
+                 template_doc="hevc_nvenc: NVIDIA hardware HEVC. video_encoder_device chooses the GPU, numbered from "
+                              "0; without it, NVENC picks. video_quality is -cq, from 1 to 51; lower is better "
+                              "quality and larger files. 26 roughly matches libx265 at 20, with files 107-210% of "
+                              "libx265's size on iPhone HDR clips. It was 5-10x as fast as libx265 on an RTX 2060 "
+                              "SUPER."),
     # On AMD (Mesa radeonsi), the driver encodes with its own VPS/SPS/PPS rather than the ones FFmpeg puts in the
     # file's hvcC box. An hvc1-tagged file has only the hvcC copies, so it decodes as garbage with no error.
     # extract_extradata rebuilds hvcC from the headers in the bitstream. See TODO.md.
     VideoEncoder('hevc_vaapi', quality_option='qp', default_quality=22,
-        options={'rc_mode': 'CQP', 'bsf:v': 'extract_extradata'}, upload_pixel_formats=('nv12', 'p010le'),
-        device_example='/dev/dri/renderD128', default_device='/dev/dri/renderD128',
-        template_doc='hevc_vaapi: VAAPI hardware HEVC on Linux, such as on AMD GPUs. video_encoder_device chooses the '
-            'GPU, by its render node; without it, ffswak uses /dev/dri/renderD128. '
-            'video_quality is -qp, from 0 to 52; lower is better quality and larger files. 22 roughly '
-            'matches libx265 at 20, with files 205-304% of libx265\'s size on iPhone HDR clips (26 was enough for SDR '
-            'clips, at 94-153%). It was 2-6x as fast as libx265 on an AMD Radeon 610M.'),
+                 options={'rc_mode': 'CQP', 'bsf:v': 'extract_extradata'}, upload_pixel_formats=('nv12', 'p010le'),
+                 device_example='/dev/dri/renderD128', default_device='/dev/dri/renderD128',
+                 template_doc="hevc_vaapi: VAAPI hardware HEVC on Linux, such as on AMD GPUs. video_encoder_device "
+                              "chooses the GPU, by its render node; without it, ffswak uses /dev/dri/renderD128. "
+                              "video_quality is -qp, from 0 to 52; lower is better quality and larger files. 22 "
+                              "roughly matches libx265 at 20, with files 205-304% of libx265's size on iPhone HDR "
+                              "clips (26 was enough for SDR clips, at 94-153%). It was 2-6x as fast as libx265 on an "
+                              "AMD Radeon 610M."),
 )}
+
+#-----------------------------------------------------------------------------------------------------------------------
 
 # Common audio encoders for video containers, documented in the configuration file template, with an example
 # audio_bitrate. Lossless encoders take no bitrate.
@@ -301,12 +339,14 @@ class AudioEncoderExample(NamedTuple):
     doc: str
     bitrate: str | None
 
+#-----------------------------------------------------------------------------------------------------------------------
+
 AUDIO_ENCODER_EXAMPLES = {
-    'aac': AudioEncoderExample('aac: FFmpeg\'s own AAC encoder, the default. It\'s in every FFmpeg build.', '192k'),
-    'aac_at': AudioEncoderExample('aac_at: Apple\'s AAC encoder, on macOS. It sounds better than aac at the same '
-        'bitrate.', '192k'),
-    'alac': AudioEncoderExample('alac: Apple Lossless. It keeps the audio exactly, in much larger files. It doesn\'t '
-        'use audio_bitrate.', None),
+    'aac': AudioEncoderExample("aac: FFmpeg's own AAC encoder, the default. It's in every FFmpeg build.", '192k'),
+    'aac_at': AudioEncoderExample("aac_at: Apple's AAC encoder, on macOS. It sounds better than aac at the same "
+                                  "bitrate.", '192k'),
+    'alac': AudioEncoderExample("alac: Apple Lossless. It keeps the audio exactly, in much larger files. It doesn't "
+                                "use audio_bitrate.", None),
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -330,97 +370,103 @@ class Config:
 
     output_dir: str = field(default='.', metadata=dict(
         doc='Output directory for generated filenames, used when -O is not given. "." is the current directory, and '
-            'other relative paths are relative to it.'))
+            "other relative paths are relative to it."))
     output_extension: str = field(default='mp4', metadata=dict(
-        doc='Output container for generated filenames, such as mp4, mov or mkv. Use -o to choose another container, '
-            'including an audio-only one.'))
+        doc="Output container for generated filenames, such as mp4, mov or mkv. Use -o to choose another container, "
+            "including an audio-only one."))
     max_dimensions: str = field(default='1920x1080', metadata=dict(
-        doc='Default for -D, the maximum output dimensions.'))
+        doc="Default for -D, the maximum output dimensions."))
     # Each makes a preview at least 10x as fast as libx265 at crf 20 (preset medium) at 1080p. VideoToolbox at 960x540
     # was 16x as fast on an M1 Pro, with hardware decoding. libx265 ultrafast at 960x540 was only about 10x as fast,
     # before counting the cost of decoding, so software encodes drop to 640x360.
     preview_hardware_dimensions: str = field(default='960x540', metadata=dict(
-        doc='Default for -D with --preview, when the preview uses a hardware encoder.'))
+        doc="Default for -D with --preview, when the preview uses a hardware encoder."))
     preview_software_dimensions: str = field(default='640x360', metadata=dict(
-        doc='Default for -D with --preview, when the preview uses a software encoder, which is much slower.'))
+        doc="Default for -D with --preview, when the preview uses a software encoder, which is much slower."))
 
     warning_threshold: float = field(default=10, metadata=dict(
-        doc='Warn if the encoded file is only this many percent smaller than the input, or less. (It always warns if '
-            'the encoded file is larger.)'))
+        doc="Warn if the encoded file is only this many percent smaller than the input, or less. (It always warns if "
+            "the encoded file is larger.)"))
     copy_threshold: float = field(default=2, metadata=dict(
-        doc='Copy the input instead, if no transformations were requested and the encoded file is less than this '
-            'many percent smaller.'))
+        doc="Copy the input instead, if no transformations were requested and the encoded file is less than this "
+            "many percent smaller."))
 
     interlaced_frame_sample: int = field(default=360, metadata=dict(
-        doc='Frames to analyze for -I. Enough are needed for mpv\'s idet policy to make a meaningful decision.'))
+        doc="Frames to analyze for -I. Enough are needed for mpv's idet policy to make a meaningful decision."))
     interlaced_min_determined_frames: int = field(default=200, metadata=dict(
-        doc='Analyzed frames that must be classified before -I decides whether a video is interlaced.'))
+        doc="Analyzed frames that must be classified before -I decides whether a video is interlaced."))
 
     vidstab_mincontrast: float = field(default=.1, metadata=dict(
-        doc='Stabilization detection: minimum contrast. Details are at https://github.com/georgmartius/vid.stab'))
+        doc="Stabilization detection: minimum contrast. Details are at https://github.com/georgmartius/vid.stab"))
     vidstab_shakiness: int = field(default=8, metadata=dict(
-        doc='Stabilization detection: shakiness, from 1 (little) to 10. The vid.stab default is 5.'))
+        doc="Stabilization detection: shakiness, from 1 (little) to 10. The vid.stab default is 5."))
     vidstab_smoothing: int = field(default=20, metadata=dict(
-        doc='Stabilization transformation: smoothing. Setting this too high sometimes crops the video more than one '
-            'would like.'))
+        doc="Stabilization transformation: smoothing. Setting this too high sometimes crops the video more than one "
+            "would like."))
     vidstab_zoom: float = field(default=20, metadata=dict(
-        doc='Stabilization transformation: zoom percentage.'))
+        doc="Stabilization transformation: zoom percentage."))
     vidstab_zoom_option: int = field(default=2, metadata=dict(
-        doc='Stabilization transformation: optimal zoom. 0 is disabled, 1 lets strong movements lead to borders, 2 '
-            'means no borders.'))
+        doc="Stabilization transformation: optimal zoom. 0 is disabled, 1 lets strong movements lead to borders, 2 "
+            "means no borders."))
 
     lut_input: str = field(default='hlg', metadata=dict(
         doc='Default for --lut-input, the kind of video that LUTs given with --lut are made for: "hlg" for the HDR '
             'video that iPhones record by default, "pq" for HDR10 video, or "sdr" for standard (Rec.709) video. A '
-            '.cube file doesn\'t record this, so check the LUT\'s documentation. ffswak warns when a clip doesn\'t '
-            'match.'))
+            ".cube file doesn't record this, so check the LUT's documentation. ffswak warns when a clip doesn't "
+            "match."))
 
     video_encoder: str = field(default='libx265', metadata=dict(
-        doc='Default for --encoder, the video encoder, and video_quality, its quality setting. Each encoder has its '
-            'own quality scale, so to change them, uncomment one of the pairs below. These are common examples: '
+        doc="Default for --encoder, the video encoder, and video_quality, its quality setting. Each encoder has its "
+            "own quality scale, so to change them, uncomment one of the pairs below. These are common examples: "
             'which encoders you can use depends on your FFmpeg build ("ffmpeg -encoders" lists them), and any of them '
-            'works here. Without video_quality, the examples use the value shown, which roughly matches libx265 at '
-            '20, and other encoders use their own default. Other encoders get video_quality as -crf, which most '
-            'software encoders, such as libx264 and libsvtav1, take. video_quality applies only to this encoder, so '
-            '--encoder with another one uses that one\'s default. ffswak stops with FFmpeg\'s error if the encoder '
-            'isn\'t available or rejects the quality. Sizes and speeds are from 1080p test clips in December 2026; '
-            'see https://github.com/coppit/ffswak/blob/main/docs/encode-speed-testing.md',
+            "works here. Without video_quality, the examples use the value shown, which roughly matches libx265 at "
+            "20, and other encoders use their own default. Other encoders get video_quality as -crf, which most "
+            "software encoders, such as libx264 and libsvtav1, take. video_quality applies only to this encoder, so "
+            "--encoder with another one uses that one's default. ffswak stops with FFmpeg's error if the encoder "
+            "isn't available or rejects the quality. Sizes and speeds are from 1080p test clips in December 2026; "
+            "see https://github.com/coppit/ffswak/blob/main/docs/encode-speed-testing.md",
         template_examples=lambda: Config.encoder_examples()))
     video_quality: int | None = field(default=None, metadata=dict(
-        doc='Quality for video_encoder, in its own scale.', in_template=False))
+        doc="Quality for video_encoder, in its own scale.", in_template=False))
     video_encoder_device: str = field(default='', metadata=dict(
         doc='The GPU for video_encoder, in its own form. "" leaves the choice to the encoder.', in_template=False))
     audio_encoder: str = field(default='aac', metadata=dict(
-        doc='Default for --audio-encoder, the audio encoder for video containers and .m4a. The other audio-only '
-            'containers have their own encoders. These are common examples: which encoders you can use depends on '
+        doc="Default for --audio-encoder, the audio encoder for video containers and .m4a. The other audio-only "
+            "containers have their own encoders. These are common examples: which encoders you can use depends on "
             'your FFmpeg build ("ffmpeg -encoders" lists them), and any of them works here if the container can hold '
-            'its audio. ffswak stops with FFmpeg\'s error if the encoder isn\'t available. audio_bitrate applies to '
-            'any lossy encoder.',
+            "its audio. ffswak stops with FFmpeg's error if the encoder isn't available. audio_bitrate applies to "
+            "any lossy encoder.",
         template_examples=lambda: Config.audio_encoder_examples()))
     audio_bitrate: str = field(default='192k', metadata=dict(
-        doc='Audio bitrate for audio_encoder. Lossless encoders, such as alac, ignore it.', in_template=False))
+        doc="Audio bitrate for audio_encoder. Lossless encoders, such as alac, ignore it.", in_template=False))
 
     preserved_metadata_keys: list[str] = field(default_factory=lambda: [
         'title', 'artist', 'author', 'album', 'album_artist', 'genre', 'composer', 'copyright', 'description',
         'comment', 'make', 'model', 'location', 'location-eng', 'com.apple.quicktime.location.ISO6709',
     ], metadata=dict(
-        doc='Global descriptive tags that can safely describe an edited output. A tag is copied only when every '
+        doc="Global descriptive tags that can safely describe an edited output. A tag is copied only when every "
             'non-blank source value agrees; missing values are treated as "don\'t care." Location is included for '
-            'personal-media use; remove the location keys if you share videos and don\'t want to disclose where '
-            'they were recorded.'))
+            "personal-media use; remove the location keys if you share videos and don't want to disclose where "
+            "they were recorded."))
 
     ffmpeg: str = field(default='ffmpeg', metadata=dict(
-        doc='The ffmpeg program to run, such as the full path to a particular build.'))
+        doc="The ffmpeg program to run, such as the full path to a particular build."))
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     # Relative to the current directory at the time it's used
     @property
     def expanded_output_dir(self):
         return os.path.abspath(os.path.expanduser(self.output_dir))
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     # The output extension with a leading dot, such as ".mp4"
     @property
     def output_container_extension(self):
         return '.' + self.output_extension.lower().removeprefix('.')
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     # The quality to use with the named encoder. video_quality is in video_encoder's scale, so another encoder, chosen
     # with --encoder, uses its own default.
@@ -429,6 +475,8 @@ class Config:
             return self.video_quality
 
         return VideoEncoder.named(encoder_name).default_quality
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     # The device to use with the named encoder, or None for the encoder's own choice. Like video_quality,
     # video_encoder_device is in video_encoder's form, so another encoder, chosen with --encoder, uses its own default.
@@ -469,9 +517,9 @@ class Config:
         except FileNotFoundError:
             return cls()
         except tomllib.TOMLDecodeError as e:
-            raise ConfigError(f'{path} is not valid TOML: {e}')
+            raise ConfigError(f"{path} is not valid TOML: {e}")
         except OSError as e:
-            raise ConfigError(f'Cannot read {path}: {e.strerror}')
+            raise ConfigError(f"Cannot read {path}: {e.strerror}")
 
         config_fields = {config_field.name: config_field for config_field in fields(cls)}
 
@@ -480,32 +528,33 @@ class Config:
                 continue
 
             if new_name in settings:
-                raise ConfigError(f'{path} sets both {new_name} and {old_name}, its old name. Remove {old_name}.')
+                raise ConfigError(f"{path} sets both {new_name} and {old_name}, its old name. Remove {old_name}.")
 
-            warn_once(f'[yellow1]WARNING[/]: The {old_name} setting in {escape(str(path))} is now called {new_name}. '
-                'Rename it, since the old name may stop working in a future version.')
+            warn_once(f"[yellow1]WARNING[/]: The {old_name} setting in {escape(str(path))} is now called {new_name}. "
+                      "Rename it, since the old name may stop working in a future version.")
             settings[new_name] = settings.pop(old_name)
 
         for name, value in settings.items():
             if name not in config_fields:
-                raise ConfigError(f'Unknown setting {name!r} in {path}. Known settings: {", ".join(config_fields)}')
+                raise ConfigError(f"Unknown setting {name!r} in {path}. Known settings: {', '.join(config_fields)}")
+
             settings[name] = cls._checked_value(path, config_fields[name], value)
 
         config = cls(**settings)
 
         if config.output_container_extension not in OUTPUT_CONTAINERS:
-            raise ConfigError(f'output_extension {config.output_extension!r} in {path} is not supported. Supported '
-                f'extensions: {", ".join(OUTPUT_CONTAINERS)}')
+            raise ConfigError(f"output_extension {config.output_extension!r} in {path} is not supported. Supported "
+                              f"extensions: {', '.join(OUTPUT_CONTAINERS)}")
 
         if config.lut_input not in LUT_INPUTS:
-            raise ConfigError(f'lut_input {config.lut_input!r} in {path} is not supported. Supported values: '
-                f'{", ".join(LUT_INPUTS)}')
+            raise ConfigError(f"lut_input {config.lut_input!r} in {path} is not supported. Supported values: "
+                              f"{', '.join(LUT_INPUTS)}")
 
         for name in ('max_dimensions', 'preview_hardware_dimensions', 'preview_software_dimensions'):
             try:
                 dimensions_type(getattr(config, name))
             except argparse.ArgumentTypeError as e:
-                raise ConfigError(f'{name} in {path}: {e}')
+                raise ConfigError(f"{name} in {path}: {e}")
 
         return config
 
@@ -529,9 +578,9 @@ class Config:
 
         if not valid:
             description = {int: 'a whole number', int | None: 'a whole number', float: 'a number',
-                str: 'a quoted string'}.get(expected,
-                'a list of quoted strings')
-            raise ConfigError(f'{config_field.name} in {path} must be {description}, not {value!r}')
+                           str: 'a quoted string'}.get(expected,
+                                                       'a list of quoted strings')
+            raise ConfigError(f"{config_field.name} in {path} must be {description}, not {value!r}")
 
         return value
 
@@ -545,8 +594,8 @@ class Config:
 
         if isinstance(value, list):
             items = textwrap.wrap(' '.join(Config._toml_value(item) + ',' for item in value),
-                width=Config.TEMPLATE_WIDTH - 6, break_long_words=False, break_on_hyphens=False)
-            return '[\n' + ''.join(f'    {line}\n' for line in items) + ']'
+                                  width=Config.TEMPLATE_WIDTH - 6, break_long_words=False, break_on_hyphens=False)
+            return '[\n' + ''.join(f"    {line}\n" for line in items) + ']'
 
         return repr(value)
 
@@ -559,14 +608,14 @@ class Config:
         defaults = cls()
 
         if reference:
-            introduction = f'ffswak\'s current built-in defaults, for reference. ffswak does not read this file, and ' \
-                f'replaces it whenever the defaults or settings change. To change a setting, edit {cls.FILENAME} ' \
-                'in this directory instead.'
+            introduction = f"ffswak's current built-in defaults, for reference. ffswak does not read this file, and " \
+                f"replaces it whenever the defaults or settings change. To change a setting, edit {cls.FILENAME} " \
+                "in this directory instead."
         else:
-            introduction = 'ffswak configuration. Every setting below is commented out, so ffswak uses its built-in ' \
-                'default. To change a setting, uncomment it and edit its value. Settings left commented out follow ' \
-                'any future changes to the built-in defaults. Command-line options override these settings. ' \
-                f'{cls.REFERENCE_FILENAME} in this directory always shows the current defaults and settings.'
+            introduction = "ffswak configuration. Every setting below is commented out, so ffswak uses its built-in " \
+                "default. To change a setting, uncomment it and edit its value. Settings left commented out follow " \
+                "any future changes to the built-in defaults. Command-line options override these settings. " \
+                f"{cls.REFERENCE_FILENAME} in this directory always shows the current defaults and settings."
 
         lines = cls._template_comment(introduction)
 
@@ -583,8 +632,8 @@ class Config:
             if 'template_examples' in metadata:
                 lines += metadata['template_examples']()
             else:
-                setting = f'{config_field.name} = {cls._toml_value(getattr(defaults, config_field.name))}'
-                lines += [f'# {line}' for line in setting.split('\n')]
+                setting = f"{config_field.name} = {cls._toml_value(getattr(defaults, config_field.name))}"
+                lines += [f"# {line}" for line in setting.split('\n')]
 
         return '\n'.join(lines) + '\n'
 
@@ -593,7 +642,7 @@ class Config:
     @classmethod
     def _template_comment(cls, text):
         return textwrap.wrap(text, width=cls.TEMPLATE_WIDTH, initial_indent='# ', subsequent_indent='# ',
-            break_long_words=False, break_on_hyphens=False)
+                             break_long_words=False, break_on_hyphens=False)
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -606,10 +655,11 @@ class Config:
         for encoder in VIDEO_ENCODERS.values():
             lines.append('')
             lines += cls._template_comment(encoder.template_doc)
-            lines += [f'# video_encoder = {cls._toml_value(encoder.name)}',
-                f'# video_quality = {encoder.default_quality}']
+            lines += [f"# video_encoder = {cls._toml_value(encoder.name)}",
+                      f"# video_quality = {encoder.default_quality}"]
+
             if encoder.device_example is not None:
-                lines.append(f'# video_encoder_device = {cls._toml_value(encoder.device_example)}')
+                lines.append(f"# video_encoder_device = {cls._toml_value(encoder.device_example)}")
 
         return lines
 
@@ -624,9 +674,10 @@ class Config:
         for name, example in AUDIO_ENCODER_EXAMPLES.items():
             lines.append('')
             lines += cls._template_comment(example.doc)
-            lines.append(f'# audio_encoder = {cls._toml_value(name)}')
+            lines.append(f"# audio_encoder = {cls._toml_value(name)}")
+
             if example.bitrate is not None:
-                lines.append(f'# audio_bitrate = {cls._toml_value(example.bitrate)}')
+                lines.append(f"# audio_bitrate = {cls._toml_value(example.bitrate)}")
 
         return lines
 
@@ -637,15 +688,16 @@ class Config:
     def write_template(cls, path):
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
+
             with open(path, 'x') as config_file:
                 config_file.write(cls.template())
         except FileExistsError:
             return
         except OSError as e:
-            eprint(f'[yellow1]WARNING[/]: Could not create the configuration file {escape(path)}: {e.strerror}')
+            eprint(f"[yellow1]WARNING[/]: Could not create the configuration file {escape(path)}: {e.strerror}")
             return
 
-        cprint(f'Created the configuration file {escape(path)}. Edit it to change ffswak\'s defaults.')
+        cprint(f"Created the configuration file {escape(path)}. Edit it to change ffswak's defaults.")
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -663,24 +715,27 @@ class Config:
         except FileNotFoundError:
             pass
         except OSError as e:
-            eprint(f'[yellow1]WARNING[/]: Could not read {escape(path)}: {e.strerror}')
+            eprint(f"[yellow1]WARNING[/]: Could not read {escape(path)}: {e.strerror}")
             return
 
         # Replace the file atomically, which works even though it's read-only, and never leaves a partial file behind.
         directory = os.path.dirname(path)
+
         try:
             os.makedirs(directory, exist_ok=True)
             descriptor, temporary_path = tempfile.mkstemp(dir=directory, prefix='.config.default.', suffix='.tmp')
+
             try:
                 with os.fdopen(descriptor, 'w') as temporary_file:
                     temporary_file.write(content)
+
                 os.chmod(temporary_path, 0o444)
                 os.replace(temporary_path, path)
             except BaseException:
                 os.unlink(temporary_path)
                 raise
         except OSError as e:
-            eprint(f'[yellow1]WARNING[/]: Could not write {escape(path)}: {e.strerror}')
+            eprint(f"[yellow1]WARNING[/]: Could not write {escape(path)}: {e.strerror}")
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -694,7 +749,7 @@ class Config:
         try:
             return cls.load(cls.path())
         except ConfigError as e:
-            eprint(f'[red]Error[/]: {escape(str(e))}')
+            eprint(f"[red]Error[/]: {escape(str(e))}")
             sys.exit(1)
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -708,27 +763,42 @@ class Dimensions:
     width: int
     height: int
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def __post_init__(self):
         if not isinstance(self.width, int) or not isinstance(self.height, int):
             raise TypeError("Dimensions must be integers.")
+
         if self.width <= 0 or self.height <= 0:
             raise ValueError("Dimensions must be positive integers.")
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     # Allow "width, height = dimensions"
     def __iter__(self):
         return iter((self.width, self.height))
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def __int__(self):
         return self.width * self.height
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def __str__(self):
         return f"{self.width}x{self.height}"
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def __repr__(self):
         return self.__str__()
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def swap(self):
         return Dimensions(self.height, self.width)
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     @property
     def aspect_ratio(self):
@@ -749,38 +819,56 @@ class DimensionLimit:
     width: int | float
     height: int | float
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def __post_init__(self):
         type, width, height = self.type, self.width, self.height
         if not isinstance(type, DimensionLimitType):
             raise TypeError("Dimension limit type must be a DimensionLimitType.")
+
         if not isinstance(width, (int, float)) or not isinstance(height, (int, float)):
             raise TypeError("Dimension limit values must be numbers.")
+
         if not math.isfinite(width) or not math.isfinite(height) or width <= 0 or height <= 0:
             raise ValueError("Dimension limit values must be finite and positive.")
+
         if type == DimensionLimitType.PIXELS and (not isinstance(width, int) or not isinstance(height, int)):
             raise TypeError("Pixel dimension limits must be integers.")
+
         if type == DimensionLimitType.RELATIVE and not (width <= 1 and height <= 1):
             raise ValueError("Relative dimension limits must not exceed 1.")
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     # Allow "type, width, height = limit"
     def __iter__(self):
         return iter((self.type, self.width, self.height))
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def __str__(self):
         separator = {DimensionLimitType.PIXELS: 'x', DimensionLimitType.RELATIVE: ',',
-            DimensionLimitType.ASPECT: ':'}[self.type]
+                     DimensionLimitType.ASPECT: ':'}[self.type]
         return f"{self.width}{separator}{self.height}"
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def __repr__(self):
         return self.__str__()
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def swap(self):
         assert(self.type == DimensionLimitType.PIXELS)
         return DimensionLimit(self.type, self.height, self.width)
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     @property
     def is_orientation_hint(self):
         return self.type == DimensionLimitType.PIXELS
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def reduce(self, dimensions):
         if self.type != DimensionLimitType.PIXELS:
@@ -790,11 +878,14 @@ class DimensionLimit:
         if width > self.width:
             height *= self.width / width
             width = self.width
+
         if height > self.height:
             width *= self.height / height
             height = self.height
 
         return Dimensions(int(round(width)), int(round(height)))
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def resolve(self, max_width, max_height):
         if self.type == DimensionLimitType.ASPECT:
@@ -812,7 +903,7 @@ class DimensionLimit:
 
 class Fraction(FractionBase):
     def __repr__(self):
-        return self.__str__() + f' ({float(self)})'
+        return self.__str__() + f" ({float(self)})"
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -842,18 +933,25 @@ class Crop:
     # 't', 'm' or 'b', or a fraction of the free height
     y: str | float
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def __post_init__(self):
         assert(self.x in ('l', 'c', 'r') or isinstance(self.x, float) and 0 <= self.x <= 1)
         assert(self.y in ('t', 'm', 'b') or isinstance(self.y, float) and 0 <= self.y <= 1)
 
         if self.type == CropType.FRACTION: assert(0 < self.width <= 1 and 0 < self.height <= 1)
+
         if self.type == CropType.PIXELS: assert(self.width == int(self.width) and self.height == int(self.height))
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     @property
     def aspect_ratio(self):
         assert(self.type in (CropType.ASPECT, CropType.PIXELS))
 
         return self.width / self.height
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def __str__(self):
         if self.type == CropType.ASPECT:
@@ -865,7 +963,9 @@ class Crop:
         else:
             assert(False)
 
-        return f'[{self.type.value} {self.width}{sep}{self.height} {self.x}{self.y}]'
+        return f"[{self.type.value} {self.width}{sep}{self.height} {self.x}{self.y}]"
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def __repr__(self):
         return self.__str__()
@@ -876,6 +976,8 @@ class TimeRange(NamedTuple):
     start: float
     # None means the end of the input
     end: float | None
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def __str__(self):
         return f"{in_hms(self.start)}-{in_hms(self.end)}"
@@ -895,12 +997,18 @@ ORIGINAL_THREADING_HOOK = threading.excepthook
 
 _debug = False
 
+#-----------------------------------------------------------------------------------------------------------------------
+
 def disable_pretty_exceptions():
     sys.excepthook = ORIGINAL_SYS_HOOK
     threading.excepthook = ORIGINAL_THREADING_HOOK
 
+#-----------------------------------------------------------------------------------------------------------------------
+
 def enable_pretty_exceptions():
     install_pretty_exceptions(show_locals=_debug)
+
+#-----------------------------------------------------------------------------------------------------------------------
 
 CONSOLE = Console()
 ECONSOLE = Console(stderr=True)
@@ -922,10 +1030,10 @@ for i, regex in enumerate(ReprHighlighter.highlights):
         regex = r'\b0x'.join(parts)
 
     if '(?P<ipv6>' in regex and TIME_RANGE_HIGHLIGHTER_GUARD not in regex:
-        regex = regex.replace('(?P<ipv6>', f'(?P<ipv6>(?!{TIME_RANGE_HIGHLIGHTER_GUARD})')
+        regex = regex.replace('(?P<ipv6>', f"(?P<ipv6>(?!{TIME_RANGE_HIGHLIGHTER_GUARD})")
         regex = regex.replace(r'(?P<number_complex>(?<!\w)', r'(?P<number_complex>(?<![\w.:])')
         regex = regex.replace(r'(?P<number>(?<!\w)',
-            rf'(?P<number>(?<![\w.:])(?!{TIME_RANGE_HIGHLIGHTER_GUARD})')
+                              rf"(?P<number>(?<![\w.:])(?!{TIME_RANGE_HIGHLIGHTER_GUARD})")
 
     ReprHighlighter.highlights[i] = regex
 
@@ -957,12 +1065,12 @@ def dprint(*args, **kwargs):
     if not hasattr(dprint, 'pending'):
         dprint.pending = ''
 
-    sep = kwargs.pop("sep", " ")
-    end = kwargs.pop("end", "\n")
+    sep = kwargs.pop('sep', ' ')
+    end = kwargs.pop('end', '\n')
 
     text = sep.join(str(a) for a in args)
 
-    dprint.pending += f'{text}{end}'
+    dprint.pending += f"{text}{end}"
 
     if end != '\n':
         return
@@ -974,9 +1082,9 @@ def dprint(*args, **kwargs):
     paths = kwargs.pop('paths', ())
 
     for line in lines:
-        if line.endswith("\n"):
+        if line.endswith('\n'):
             t = Text()
-            t.append("DEBUG: ", style="yellow")
+            t.append('DEBUG: ', style='yellow')
 
             do_highlight = '<' not in line
 
@@ -1015,6 +1123,7 @@ class Timeline(list):
 
         # "-o mp3" chooses only the container, and the filename is still generated.
         self._requested_container_extension = container_extension_only(requested_output_file)
+
         if self._requested_container_extension is not None:
             requested_output_file = None
 
@@ -1030,12 +1139,14 @@ class Timeline(list):
         encoder_name = global_args.encoder
         if encoder_name is None:
             encoder_name = VideoEncoder.fastest_working().name if preview else CONFIG.video_encoder
+
         self.video_encoder = VideoEncoder.named(encoder_name)
 
         dimensions_limit = global_args.dimensions_limit
         if dimensions_limit is None:
             dimensions_limit = dimensions_type(
                 self.video_encoder.preview_dimensions if preview else CONFIG.max_dimensions)
+
         self.dimensions_limit = dimensions_limit
 
         self.video_quality = CONFIG.quality_for(encoder_name)
@@ -1048,10 +1159,10 @@ class Timeline(list):
     #-------------------------------------------------------------------------------------------------------------------
 
     def adjust_clip_durations_for_transitions(self):
-        old_time_ranges = [ TimeRange(f.start, f.end) for f in self ]
-        old_clips = [ copy.copy(clip) for clip in self ]
+        old_time_ranges = [TimeRange(f.start, f.end) for f in self]
+        old_clips = [copy.copy(clip) for clip in self]
 
-        dprint('Padding clip start and end times for transitions')
+        dprint("Padding clip start and end times for transitions")
 
         for clip in self:
             if clip.index == 0:
@@ -1060,7 +1171,7 @@ class Timeline(list):
             prev_clip = self[clip.index-1]
             transition_duration = clip.transition_duration
 
-            dprint(f'- Before: {prev_clip} --> {clip.transition_duration} s transition --> {clip}',
+            dprint(f"- Before: {prev_clip} --> {clip.transition_duration} s transition --> {clip}",
                    paths=[os.path.basename(prev_clip.input_file), os.path.basename(clip.input_file)])
 
 #            dprint(f'  - Adjusting end of clip {clip.index-1} and start of clip {clip.index} for transition {clip.index}')
@@ -1077,9 +1188,9 @@ class Timeline(list):
                 direction = 'decrease the start time' if prev_clip.reverse else 'increase the end time'
                 limit = 'start' if prev_clip.reverse else 'end'
 
-                cprint(f'[yellow1]WARNING[/]: Cannot {direction} of clip {clip.index-1} past the {limit} '
-                    f'of the input video. {transition_duration * prev_clip.speedup - boundary:.2f} '
-                    'seconds of the desired time range will be in the transition.')
+                cprint(f"[yellow1]WARNING[/]: Cannot {direction} of clip {clip.index-1} past the {limit} "
+                       f"of the input video. {transition_duration * prev_clip.speedup - boundary:.2f} "
+                       "seconds of the desired time range will be in the transition.")
 
                 if prev_clip.reverse:
                     prev_clip_adjusted_start = 0
@@ -1097,9 +1208,9 @@ class Timeline(list):
                 direction = 'increase the end time' if clip.reverse else 'decrease the start time'
                 limit = 'end' if clip.reverse else 'start'
 
-                cprint(f'[yellow1]WARNING[/]: Cannot {direction} of clip {clip.index} past the {limit} '
-                    f'of the input video. {transition_duration * clip.speedup - boundary:.2f} '
-                    'seconds of the desired time range will be in the transition.')
+                cprint(f"[yellow1]WARNING[/]: Cannot {direction} of clip {clip.index} past the {limit} "
+                       f"of the input video. {transition_duration * clip.speedup - boundary:.2f} "
+                       "seconds of the desired time range will be in the transition.")
 
                 if clip.reverse:
                     clip_adjusted_end = clip.input_duration
@@ -1116,7 +1227,7 @@ class Timeline(list):
             else:
                 clip.start = clip_adjusted_start
 
-            dprint(f'- After: {prev_clip} --> {clip.transition_duration} s transition --> {clip}',
+            dprint(f"- After: {prev_clip} --> {clip.transition_duration} s transition --> {clip}",
                    paths=[os.path.basename(prev_clip.input_file), os.path.basename(clip.input_file)])
 
         # Smooth adjacent ranges from the same source. When two clips are right next to each other, the first clip's
@@ -1156,10 +1267,10 @@ class Timeline(list):
             end_adjustment = adjustment - start_adjustment
 
             if adjustment > 0:
-                cprint(f'[yellow1]WARNING[/]: {old_clips[prev_clip.index]} is very close to '
-                    f'{old_clips[clip.index]}. Consider merging them.')
-                dprint(f'- Smoothing the transition')
-                dprint(f'  - Before: {prev_clip} --> {clip.transition_duration} s transition --> {clip}',
+                cprint(f"[yellow1]WARNING[/]: {old_clips[prev_clip.index]} is very close to "
+                       f"{old_clips[clip.index]}. Consider merging them.")
+                dprint(f"- Smoothing the transition")
+                dprint(f"  - Before: {prev_clip} --> {clip.transition_duration} s transition --> {clip}",
                        paths=[os.path.basename(prev_clip.input_file), os.path.basename(clip.input_file)])
 
             if prev_clip.reverse:
@@ -1173,7 +1284,7 @@ class Timeline(list):
                 clip.start += start_adjustment
 
             if adjustment > 0:
-                dprint(f'  - After: {prev_clip} --> {clip.transition_duration} s transition --> {clip}',
+                dprint(f"  - After: {prev_clip} --> {clip.transition_duration} s transition --> {clip}",
                        paths=[os.path.basename(prev_clip.input_file), os.path.basename(clip.input_file)])
 
         # xfade and acrossfade cannot run longer than either input. Padding above can often make room for the requested
@@ -1181,9 +1292,9 @@ class Timeline(list):
         for prev_clip, clip in zip(self, self[1:]):
             maximum_transition_duration = min(prev_clip.output_duration, clip.output_duration)
             if clip.transition_duration > maximum_transition_duration:
-                cprint(f'[yellow1]WARNING[/]: Shortening the transition between clips {prev_clip.index} and '
-                    f'{clip.index} from {clip.transition_duration:.2f} s to {maximum_transition_duration:.2f} s '
-                    'because one of the clips is too short.')
+                cprint(f"[yellow1]WARNING[/]: Shortening the transition between clips {prev_clip.index} and "
+                       f"{clip.index} from {clip.transition_duration:.2f} s to {maximum_transition_duration:.2f} s "
+                       "because one of the clips is too short.")
                 clip.transition_duration = maximum_transition_duration
 
         # Report the adjustments
@@ -1195,17 +1306,18 @@ class Timeline(list):
                 continue
 
             transition_durations = []
+
             if clip.index > 0:
-                transition_durations += [ f'previous transition with duration {clip.transition_duration} s' ]
+                transition_durations += [f"previous transition with duration {clip.transition_duration} s"]
 
             if clip.index < len(self)-1:
-                transition_durations += [ f'next transition with duration {self[clip.index+1].transition_duration} s' ]
+                transition_durations += [f"next transition with duration {self[clip.index+1].transition_duration} s"]
 
-            speedup_str = '' if clip.speedup == 1 else f'a speedup of {clip.speedup}x and '
+            speedup_str = '' if clip.speedup == 1 else f"a speedup of {clip.speedup}x and "
             transition_durations_str = ' and '.join(transition_durations)
 
-            dprint(f'- Adjusted time for clip {clip.index} from {old_time_range} to {new_time_range} based on '
-                f'{speedup_str}{transition_durations_str}')
+            dprint(f"- Adjusted time for clip {clip.index} from {old_time_range} to {new_time_range} based on "
+                   f"{speedup_str}{transition_durations_str}")
 
         self.clips_adjusted = True
 
@@ -1336,10 +1448,10 @@ class Timeline(list):
         output_file = self._requested_output_file
 
         if output_file is None:
-            filenames = [ os.path.splitext(os.path.basename(clip.input_file))[0] for clip in self ]
+            filenames = [os.path.splitext(os.path.basename(clip.input_file))[0] for clip in self]
             merged_filename = '-'.join(filenames)
             suffix = '-preview' if self.preview else ''
-            output_file = os.path.join(self.output_dir, f'{merged_filename}{suffix}{self.output_extension}')
+            output_file = os.path.join(self.output_dir, f"{merged_filename}{suffix}{self.output_extension}")
         else:
             # os.path.join leaves an absolute requested filename unchanged.
             output_file = os.path.join(self.output_dir, output_file)
@@ -1349,14 +1461,14 @@ class Timeline(list):
         root, requested_extension = os.path.splitext(output_file)
         extension = self.output_extension
         if requested_extension.lower() != extension:
-            cprint(f'[yellow1]WARNING[/]: Audio-only output. Changing filename extension from {requested_extension} '
-                f'to {extension}.')
-            output_file = f'{root}{extension}'
+            cprint(f"[yellow1]WARNING[/]: Audio-only output. Changing filename extension from {requested_extension} "
+                   f"to {extension}.")
+            output_file = f"{root}{extension}"
 
         ensure_output_directory(output_file)
 
         while os.path.lexists(output_file):
-            output_file = f'{root}-{random.randrange(16**3):03x}{extension}'
+            output_file = f"{root}-{random.randrange(16**3):03x}{extension}"
 
         self._output_file = output_file
 
@@ -1367,7 +1479,7 @@ class Timeline(list):
     # Null value implies that there should be no video in the output.
     @property
     def max_pixel_format(self):
-        parsed = [ parse_pixel_format(clip.pixel_format) for clip in self if clip.video_bitrate is not None ]
+        parsed = [parse_pixel_format(clip.pixel_format) for clip in self if clip.video_bitrate is not None]
 
         if not parsed:
             return None
@@ -1380,20 +1492,21 @@ class Timeline(list):
         else:
             # Use the richest common representation when all inputs share a color family. Increasing subsampling or
             # bit depth does not discard samples, although it can increase the encoded file size and encoder workload.
-            families = {p["family"] for p in parsed}
+            families = {p['family'] for p in parsed}
             if len(families) == 1:
                 family = families.pop()
             else:
                 # There is no lossless common pixel format for different color families. Convert to YUV because it is
-                # widely supported by video encoders. This can lose information: RGB/GBR-to-YUV conversion is quantized, and
-                # full-range YUV (yuvj) must be converted to limited-range YUV when combined with ordinary YUV.
-                warn_once(f'[yellow1]WARNING[/]: Found mixed pixel families {families}. Converting to yuv.')
+                # widely supported by video encoders. This can lose information: RGB/GBR-to-YUV conversion is
+                # quantized, and full-range YUV (yuvj) must be converted to limited-range YUV when combined with
+                # ordinary YUV.
+                warn_once(f"[yellow1]WARNING[/]: Found mixed pixel families {families}. Converting to yuv.")
 
                 family = 'yuv'
 
             # Take the maximum of each
-            max_sub = max(p["subsampling"] for p in parsed)
-            max_depth = max(p["depth"] for p in parsed)
+            max_sub = max(p['subsampling'] for p in parsed)
+            max_depth = max(p['depth'] for p in parsed)
             # Prefer little-endian storage for high-bit-depth formats. This is a byte-order conversion, not a
             # bit-depth reduction, so choosing it does not lose image information.
             endian = 'le' if max_depth > 8 else ''
@@ -1403,9 +1516,9 @@ class Timeline(list):
                 max_depth = ''
 
             if family == 'gbr':
-                output_format = f'gbrp{max_depth}{endian}'
+                output_format = f"gbrp{max_depth}{endian}"
             elif family == 'gray':
-                output_format = f'gray{max_depth}{endian}'
+                output_format = f"gray{max_depth}{endian}"
             else:
                 output_format = f"{family}{max_sub}p{max_depth}{endian}"
 
@@ -1417,6 +1530,7 @@ class Timeline(list):
         computed_format = parse_pixel_format(output_format)
 
         parsed_candidates = []
+
         for pixel_format_name in supported_pixel_formats:
             try:
                 parsed_candidates.append((pixel_format_name, parse_pixel_format(pixel_format_name)))
@@ -1426,15 +1540,15 @@ class Timeline(list):
 
         # First try to find an encoder-supported format from the same color family.
         candidates = [candidate for candidate in parsed_candidates
-            if candidate[1]['family'] == computed_format['family']]
+                      if candidate[1]['family'] == computed_format['family']]
 
         # If that fails, fall back to yuv
         if not candidates:
             candidates = [candidate for candidate in parsed_candidates if candidate[1]['family'] == 'yuv']
 
         if not candidates:
-            sys.exit(f'Cannot select a pixel format for encoder {self.video_encoder.name!r}: '
-                f'no compatible format recognized by ffswak for {output_format}.')
+            sys.exit(f"Cannot select a pixel format for encoder {self.video_encoder.name!r}: "
+                     f"no compatible format recognized by ffswak for {output_format}.")
 
         # Sort the candidates and choose the best. The sort order first avoids chroma downsampling, then avoids
         # bit-depth reduction, and finally minimizes any remaining layout difference. This fallback can still lose
@@ -1452,8 +1566,10 @@ class Timeline(list):
                 losses += ['discard alpha']
         elif selected_format['family'] != computed_format['family']:
             losses += ['convert the color model']
+
         if selected_format['subsampling'] < computed_format['subsampling']:
             losses += ['reduce chroma detail']
+
         if selected_format['depth'] < computed_format['depth']:
             losses += ['reduce bit depth']
 
@@ -1463,10 +1579,10 @@ class Timeline(list):
             elif len(losses) == 2:
                 loss_description = ' and '.join(losses)
             else:
-                loss_description = ', '.join(losses[:-1]) + f', and {losses[-1]}'
+                loss_description = ', '.join(losses[:-1]) + f", and {losses[-1]}"
 
-            warn_once(f'[yellow1]WARNING[/]: {self.video_encoder.name} cannot encode {computed_format["output_format"]}. '
-                f'Using {output_format}, which may {loss_description}.')
+            warn_once(f"[yellow1]WARNING[/]: {self.video_encoder.name} cannot encode "
+                      f"{computed_format['output_format']}. Using {output_format}, which may {loss_description}.")
 
         return output_format
 
@@ -1524,6 +1640,7 @@ class Timeline(list):
 
         for key in CONFIG.preserved_metadata_keys:
             values = []
+
             for clip in self:
                 for source_key, value in clip.source_metadata.items():
                     if str(source_key).lower() == key.lower() and value is not None and str(value).strip():
@@ -1537,8 +1654,8 @@ class Timeline(list):
                 conflicting_keys += [key]
 
         if conflicting_keys:
-            cprint(f'[yellow1]WARNING[/]: Not preserving source metadata with conflicting values: '
-                f'{", ".join(conflicting_keys)}.')
+            cprint(f"[yellow1]WARNING[/]: Not preserving source metadata with conflicting values: "
+                   f"{', '.join(conflicting_keys)}.")
 
         if self.output_creation_time is not None:
             metadata['creation_time'] = self.output_creation_time
@@ -1551,24 +1668,24 @@ class Timeline(list):
     def output_duration(self):
         assert(self.clips_adjusted)
 
-        dprint('Computing output duration')
+        dprint("Computing output duration")
 
         output_duration = 0
 
         for clip in self:
-            dprint(f'- {clip}', paths=[os.path.basename(clip.input_file)])
+            dprint(f"- {clip}", paths=[os.path.basename(clip.input_file)])
 
             # Don't double-count the transitions
             next_transition_duration = 0 if clip.index == len(self)-1 else self[clip.index+1].transition_duration
 
             adjusted_duration = clip.output_duration - next_transition_duration
 
-            dprint(f'  - Adding duration {adjusted_duration:.2f} s (adjusted by {next_transition_duration} s '
-                'to avoid double-counting the transition to the next clip)')
+            dprint(f"  - Adding duration {adjusted_duration:.2f} s (adjusted by {next_transition_duration} s "
+                   "to avoid double-counting the transition to the next clip)")
 
             output_duration += adjusted_duration
 
-        dprint(f'Final output duration = {output_duration:.2f} s')
+        dprint(f"Final output duration = {output_duration:.2f} s")
 
         return output_duration
 
@@ -1578,19 +1695,19 @@ class Timeline(list):
     def estimated_file_size(self):
         assert(self.clips_adjusted)
 
-        dprint('Estimating output file size')
+        dprint("Estimating output file size")
 
         estimated_file_size = 0
 
         for clip in self:
-            dprint(f'- {clip}', paths=[os.path.basename(clip.input_file)])
+            dprint(f"- {clip}", paths=[os.path.basename(clip.input_file)])
 
             # Don't double-count the transitions
             next_transition_duration = 0 if clip.index == len(self)-1 else self[clip.index+1].transition_duration
 
             adjusted_duration = clip.output_duration - next_transition_duration
 
-            dprint(f'  - Adding estimated file size {humanize.naturalsize(clip.overall_bitrate*adjusted_duration)}')
+            dprint(f"  - Adding estimated file size {humanize.naturalsize(clip.overall_bitrate*adjusted_duration)}")
 
             estimated_clip_size = clip.overall_bitrate * adjusted_duration
 
@@ -1602,7 +1719,7 @@ class Timeline(list):
 
             estimated_file_size += estimated_clip_size
 
-        dprint(f'Final estimated file size = {humanize.naturalsize(estimated_file_size)}')
+        dprint(f"Final estimated file size = {humanize.naturalsize(estimated_file_size)}")
 
         return estimated_file_size
 
@@ -1611,16 +1728,16 @@ class Timeline(list):
     def __str__(self):
         str = ''
 
-        str += f'output_file: {self.output_file}\n'
-        str += f'output_duration: {self.output_duration}\n'
-        str += f'estimated_file_size: {self.estimated_file_size}\n'
-        str += f'max_pixel_format: {self.max_pixel_format}\n'
-        str += f'max_video_bitrate: {self.max_video_bitrate}\n'
-        str += f'max_avg_frame_rate: {repr(self.max_avg_frame_rate)}\n'
-        str += f'max_audio_bitrate: {self.max_audio_bitrate}\n'
-        str += f'dimensions_limit: {self.dimensions_limit}\n'
-        str += f'frame_rate_limit: {self.frame_rate_limit}\n'
-        str += f'output_creation_time: {self.output_creation_time}\n'
+        str += f"output_file: {self.output_file}\n"
+        str += f"output_duration: {self.output_duration}\n"
+        str += f"estimated_file_size: {self.estimated_file_size}\n"
+        str += f"max_pixel_format: {self.max_pixel_format}\n"
+        str += f"max_video_bitrate: {self.max_video_bitrate}\n"
+        str += f"max_avg_frame_rate: {repr(self.max_avg_frame_rate)}\n"
+        str += f"max_audio_bitrate: {self.max_audio_bitrate}\n"
+        str += f"dimensions_limit: {self.dimensions_limit}\n"
+        str += f"frame_rate_limit: {self.frame_rate_limit}\n"
+        str += f"output_creation_time: {self.output_creation_time}\n"
 
         if str.endswith('\n'):
             str = str[:-1]
@@ -1747,7 +1864,7 @@ class Clip:
                     else:
                         self.avg_frame_rate = float(fps_str)
                 except (TypeError, ValueError, ZeroDivisionError):
-                    self._probe_metadata_error(self.input_file, f'frame rate {fps_str!r}')
+                    self._probe_metadata_error(self.input_file, f"frame rate {fps_str!r}")
 
                 # Check for rotation in side data (e.g., from mobile phones)
                 side_data_list = stream.get('side_data_list', [])
@@ -1784,8 +1901,8 @@ class Clip:
                         self.audio_stream_index = audio_stream_index
                         self.audio_codec = stream['codec_name']
                     else:
-                        cprint(f'[yellow1]WARNING[/]: Ignoring additional audio stream #{audio_stream_index} with'
-                            f' codec {stream.get("codec_name")}.')
+                        cprint(f"[yellow1]WARNING[/]: Ignoring additional audio stream #{audio_stream_index} with"
+                               f" codec {stream.get('codec_name')}.")
 
                 audio_stream_index += 1
 
@@ -1827,10 +1944,10 @@ class Clip:
         if self.end is None:
             self.end = self.input_duration
         elif self.end > self.input_duration:
-            raise argparse.ArgumentTypeError(f'End time {self.end} cannot be after the video length '
-                f'{self.input_duration} for input "{self.input_file}".')
+            raise argparse.ArgumentTypeError(f"End time {self.end} cannot be after the video length "
+                                             f'{self.input_duration} for input "{self.input_file}".')
         elif self.start >= self.end:
-            raise argparse.ArgumentTypeError(f'Start time must be before end time.')
+            raise argparse.ArgumentTypeError(f"Start time must be before end time.")
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -1852,10 +1969,10 @@ class Clip:
             return
 
         if self.ignore_video:
-            raise argparse.ArgumentTypeError('Cannot stabilize when the output file is audio-only.')
+            raise argparse.ArgumentTypeError("Cannot stabilize when the output file is audio-only.")
 
         if self.video_bitrate is None:
-            raise argparse.ArgumentTypeError(f'Cannot stabilize a movie with no video stream.')
+            raise argparse.ArgumentTypeError(f"Cannot stabilize a movie with no video stream.")
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -1875,10 +1992,10 @@ class Clip:
     #-------------------------------------------------------------------------------------------------------------------
 
     def __str__(self):
-        speedup_str = '' if self.speedup == 1 else f' {self.speedup}x'
+        speedup_str = '' if self.speedup == 1 else f" {self.speedup}x"
         time_range = TimeRange(self.end, self.start) if self.reverse else TimeRange(self.start, self.end)
 
-        return f'Clip {self.index} ({os.path.basename(self.input_file)} {time_range}{speedup_str})'
+        return f"Clip {self.index} ({os.path.basename(self.input_file)} {time_range}{speedup_str})"
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -1910,8 +2027,8 @@ def parse_pixel_format(format_string):
 
     if format_string in packed_formats:
         family, subs, depth, endian, output_format = packed_formats[format_string]
-        return { 'family': family, 'subsampling': subs, 'depth': depth, 'endian': endian,
-            'output_format': output_format }
+        return {'family': family, 'subsampling': subs, 'depth': depth, 'endian': endian,
+                'output_format': output_format}
 
     pattern = re.compile(r'^(yuvj?|yuva)(\d{3})p(\d+)?(le|be)?$')
 
@@ -1925,7 +2042,7 @@ def parse_pixel_format(format_string):
         # Prefer little-endian high-bit-depth planes. Byte order is only a memory-layout detail, so
         # converting big-endian input to little-endian preserves every sample.
         output_format = format_string if endian != 'be' else \
-            f'{family}{subs}p{depth}le'
+            f"{family}{subs}p{depth}le"
         return {
             'family': family,
             'subsampling': int(subs),
@@ -1949,27 +2066,27 @@ def parse_pixel_format(format_string):
         'subsampling': 444,
         'depth': depth,
         'endian': endian,
-        'output_format': f'gbrp{depth}le' if endian == 'be' else format_string
+        'output_format': f"gbrp{depth}le" if endian == 'be' else format_string
     }
 
 #-----------------------------------------------------------------------------------------------------------------------
 
 @lru_cache
 def encoder_pixel_formats(ffmpeg_command, encoder):
-    command = [ffmpeg_command, '-hide_banner', '-h', f'encoder={encoder}']
+    command = [ffmpeg_command, '-hide_banner', '-h', f"encoder={encoder}"]
 
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as error:
-        sys.exit(f'Cannot query pixel formats for encoder {encoder!r}: {error}')
+        sys.exit(f"Cannot query pixel formats for encoder {encoder!r}: {error}")
 
     # Some FFmpeg versions report an unknown encoder with exit status zero.
     match = re.search(r'^\s*Supported pixel formats:[ \t]*([^\r\n]*)',
-        result.stdout + '\n' + result.stderr, re.MULTILINE)
+                      result.stdout + '\n' + result.stderr, re.MULTILINE)
 
     if match is None or not match.group(1).split():
-        sys.exit(f'FFmpeg did not report supported pixel formats for encoder {encoder!r}. '
-            f'Check with: {" ".join(shlex.quote(arg) for arg in command)}')
+        sys.exit(f"FFmpeg did not report supported pixel formats for encoder {encoder!r}. "
+                 f"Check with: {' '.join(shlex.quote(arg) for arg in command)}")
 
     return tuple(match.group(1).split())
 
@@ -1979,12 +2096,12 @@ def encoder_pixel_formats(ffmpeg_command, encoder):
 # a dolbyvision option.
 @lru_cache
 def encoder_has_dolby_vision_option(ffmpeg_command, encoder):
-    command = [ffmpeg_command, '-hide_banner', '-h', f'encoder={encoder}']
+    command = [ffmpeg_command, '-hide_banner', '-h', f"encoder={encoder}"]
 
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as error:
-        sys.exit(f'Cannot query the options of encoder {encoder!r}: {error}')
+        sys.exit(f"Cannot query the options of encoder {encoder!r}: {error}")
 
     return re.search(r'^\s*-dolbyvision\b', result.stdout, re.MULTILINE) is not None
 
@@ -2010,11 +2127,12 @@ def available_encoders(ffmpeg_command):
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as error:
-        sys.exit(f'Cannot list FFmpeg encoders: {error}')
+        sys.exit(f"Cannot list FFmpeg encoders: {error}")
 
     # Encoder lines look like " A....D libmp3lame           libmp3lame MP3 (MPEG audio layer 3) (codec mp3)". An encoder
     # without "(codec ...)" is named after its codec, such as " V....D mpeg4                MPEG-4 part 2".
     encoders = {}
+
     for line in result.stdout.splitlines():
         if len(fields := line.split()) >= 2 and re.fullmatch(r'[VAS][A-Z.]{5}', fields[0]):
             match = re.search(r'\(codec (\S+)\)\s*$', line)
@@ -2026,15 +2144,15 @@ def available_encoders(ffmpeg_command):
 
 def require_encoder(encoder, output_extension):
     if encoder not in available_encoders(CONFIG.ffmpeg):
-        eprint(f'[red]Error[/]: FFmpeg is missing the {encoder} encoder, which is needed to write audio to a '
-            f'{output_extension} file. Install an FFmpeg build that includes it.')
+        eprint(f"[red]Error[/]: FFmpeg is missing the {encoder} encoder, which is needed to write audio to a "
+               f"{output_extension} file. Install an FFmpeg build that includes it.")
         sys.exit(1)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
 @lru_cache
 def ffprobe(input_file):
-    dprint(f'  - Calling ffprobe to fetch video properties from {input_file}', style='violet', paths=[input_file])
+    dprint(f"  - Calling ffprobe to fetch video properties from {input_file}", style='violet', paths=[input_file])
 
     return ffmpeg.probe(input_file)
 
@@ -2046,7 +2164,7 @@ def detect_interlacing(interlace_test, input_file):
     if not interlace_test:
         return None
 
-    cprint(f'[violet]Calling ffmpeg to analyze interlacing of {input_file}')
+    cprint(f"[violet]Calling ffmpeg to analyze interlacing of {input_file}")
 
     try:
         interlace_type, counts = run_idet(input_file, 'idet')
@@ -2054,26 +2172,28 @@ def detect_interlacing(interlace_test, input_file):
         cprint(f"[red]Error during parsing interlacing report[/]: {e}")
         sys.exit(1)
 
-    count_summary = ', '.join(f'{name}: {value}' for name, value in counts.items())
+    count_summary = ', '.join(f"{name}: {value}" for name, value in counts.items())
+
     if interlace_type in (InterlaceType.TFF, InterlaceType.BFF):
         try:
-            pullup_type, _ = run_idet(input_file, f'setfield={interlace_type.value},pullup,idet')
+            pullup_type, _ = run_idet(input_file, f"setfield={interlace_type.value},pullup,idet")
         except ValueError as e:
             cprint(f"[red]Error during pullup interlace test[/]: {e}")
             sys.exit(1)
+
         if pullup_type == InterlaceType.PROGRESSIVE:
-            cprint(f'[yellow1]WARNING[/]: Detected telecine in {input_file} ({count_summary}). '
-                'Leaving it unchanged.')
+            cprint(f"[yellow1]WARNING[/]: Detected telecine in {input_file} ({count_summary}). "
+                   "Leaving it unchanged.")
             return InterlaceType.TELECINE
 
     if interlace_type == InterlaceType.UNKNOWN:
-        cprint(f'[yellow1]WARNING[/]: Could not confidently classify interlacing in {input_file} ({count_summary}). '
-            'Leaving it unchanged.')
+        cprint(f"[yellow1]WARNING[/]: Could not confidently classify interlacing in {input_file} ({count_summary}). "
+               "Leaving it unchanged.")
         return interlace_type
 
     if interlace_type in (InterlaceType.TFF, InterlaceType.BFF):
-        cprint(f'Detected {interlace_type.value.upper()} interlacing in {input_file} ({count_summary}). '
-            'Continuing in 10 seconds. CTRL-c to abort.')
+        cprint(f"Detected {interlace_type.value.upper()} interlacing in {input_file} ({count_summary}). "
+               "Continuing in 10 seconds. CTRL-c to abort.")
 
         time.sleep(10)
 
@@ -2083,9 +2203,9 @@ def detect_interlacing(interlace_test, input_file):
 
 def run_idet(input_file, filter_string):
     command = [CONFIG.ffmpeg, '-i', input_file, '-filter:v', filter_string, '-frames:v',
-        str(CONFIG.interlaced_frame_sample), '-an', '-f', 'null', '-']
+               str(CONFIG.interlaced_frame_sample), '-an', '-f', 'null', '-']
 
-    dprint_command('Test video for interlacing command', command)
+    dprint_command("Test video for interlacing command", command)
 
     _, ffmpeg_stderr = run_ffmpeg(command, None)
 
@@ -2097,13 +2217,15 @@ def classify_idet_output(output):
     reports = re.findall(r'Multi frame detection: ([^\n]*)', output)
 
     if not reports:
-        raise ValueError('No multi-frame idet report found')
+        raise ValueError("No multi-frame idet report found")
 
     counts = {}
+
     for name in ('TFF', 'BFF', 'Progressive', 'Undetermined'):
-        match = re.search(rf'{name}:\s+(\d+)', reports[-1])
+        match = re.search(rf"{name}:\s+(\d+)", reports[-1])
         if match is None:
-            raise ValueError(f'No {name} count found')
+            raise ValueError(f"No {name} count found")
+
         counts[name.lower()] = int(match.group(1))
 
     interlaced = counts['tff'] + counts['bff']
@@ -2116,8 +2238,10 @@ def classify_idet_output(output):
     # wrong parity makes motion judder.
     if interlaced * 20 <= counts['progressive']:
         return InterlaceType.PROGRESSIVE, counts
+
     if counts['tff'] > counts['bff'] * 10:
         return InterlaceType.TFF, counts
+
     if counts['bff'] > counts['tff'] * 10:
         return InterlaceType.BFF, counts
 
@@ -2141,62 +2265,71 @@ def output_dir_description():
 #-----------------------------------------------------------------------------------------------------------------------
 
 def global_options_parser():
-    usage = '%(prog)s [global options] -- [per-file options] input_file [time_ranges ...] ' \
-        '[ [per-file options] input_file [time_ranges... ] ... ]'
+    usage = "%(prog)s [global options] -- [per-file options] input_file [time_ranges ...] " \
+        "[ [per-file options] input_file [time_ranges... ] ... ]"
 
-    parser = argparse.ArgumentParser(prog='ffswak', usage=usage, formatter_class=argparse.RawDescriptionHelpFormatter,
-        description='A Python wrapper for ffmpeg that simplifies common video and audio editing tasks.\n\n' \
-            'TIME FORMAT is [[HH:]MM:]SS[.frac] or NNN[.frac] or .frac. Time ranges do not include\n' \
-            'transition times. A warning will be issued if the end of an input file requires the transition to\n' \
-            'include part of the specified time range.\n\n' \
-            'Global options apply to all files. Per-file options override global options for a specific\n' \
-            'file. "--" can be omitted if there are no per-file options.',
-        epilog= 'Generally speaking, bitrate, frame rate, etc. will be chosen to avoid degrading the quality.\n' \
-            'Width and height will be automatically adjusted (with a warning) when it\'s obvious that they are\n' \
-            'wrong. e.g. Width and height will be swapped when all the inputs are portrait instead of landscape.\n\n' \
-            f'Default settings, such as the output directory and encoders, are in {Config.path()}.',
+    parser = argparse.ArgumentParser(
+        prog='ffswak', usage=usage, formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="A Python wrapper for ffmpeg that simplifies common video and audio editing tasks.\n\n"
+                    "TIME FORMAT is [[HH:]MM:]SS[.frac] or NNN[.frac] or .frac. Time ranges do not include\n"
+                    "transition times. A warning will be issued if the end of an input file requires the transition "
+                    "to\n"
+                    "include part of the specified time range.\n\n"
+                    "Global options apply to all files. Per-file options override global options for a specific\n"
+                    'file. "--" can be omitted if there are no per-file options.',
+        epilog="Generally speaking, bitrate, frame rate, etc. will be chosen to avoid degrading the quality.\n"
+               "Width and height will be automatically adjusted (with a warning) when it's obvious that they are\n"
+               "wrong. e.g. Width and height will be swapped when all the inputs are portrait instead of landscape."
+               "\n\n"
+               f"Default settings, such as the output directory and encoders, are in {Config.path()}.",
         add_help=False)
 
     # These options can't be used at the per-file level. Timeline.__init__() reads them.
     global_group = parser.add_argument_group('Global-Only Options',
-        description='General options, and options for the output file.')
+                                             description="General options, and options for the output file.")
 
     global_group.add_argument('-F', '--frame-rate-limit', type=positive_float_type, default=60.0,
-        help='Maximum frame rate.')
+                              help="Maximum frame rate.")
     global_group.add_argument('-D', '--dimensions-limit', type=dimensions_type, default=None,
-        help='Maximum dimensions. .5 means 50%% as wide and tall; .5,1 means half as wide, full height; '
-          '16:9 means the largest possible video with that aspect ratio; 1280x720 means exactly that size. '
-          f'Default: {CONFIG.max_dimensions}, or for --preview, {CONFIG.preview_hardware_dimensions} with a '
-          f'hardware encoder and {CONFIG.preview_software_dimensions} with a software one.')
+                              help="Maximum dimensions. .5 means 50%% as wide and tall; .5,1 means half as wide, full "
+                                   "height; 16:9 means the largest possible video with that aspect ratio; 1280x720 "
+                                   f"means exactly that size. Default: {CONFIG.max_dimensions}, or for --preview, "
+                                   f"{CONFIG.preview_hardware_dimensions} with a hardware encoder and "
+                                   f"{CONFIG.preview_software_dimensions} with a software one.")
     global_group.add_argument('--preview', default=False, action='store_true',
-        help='Make a quick, lower-quality version to check the edits, at least 10x as fast as a normal encode. It '
-            'uses the first hardware encoder that works here (hevc_videotoolbox, hevc_nvenc or hevc_vaapi) with its '
-            'fastest settings, or libx265 at its fastest preset if there\'s none, and makes the video smaller. '
-            '--encoder and -D override its choices.')
+                              help="Make a quick, lower-quality version to check the edits, at least 10x as fast as a "
+                                   "normal encode. It uses the first hardware encoder that works here "
+                                   "(hevc_videotoolbox, hevc_nvenc or hevc_vaapi) with its fastest settings, or "
+                                   "libx265 at its fastest preset if there's none, and makes the video smaller. "
+                                   "--encoder and -D override its choices.")
     global_group.add_argument('--encoder', default=None,
-        help='Video encoder, such as libx265, hevc_videotoolbox, hevc_nvenc or hevc_vaapi. It uses video_quality from '
-            'the configuration file if it\'s the configured video_encoder. Otherwise the common encoders use a '
-            'quality that roughly matches libx265 at 20, and others use their own default. The configuration file '
-            f'documents the common encoders. Default: {CONFIG.video_encoder}, or for --preview, ffswak\'s choice')
+                              help="Video encoder, such as libx265, hevc_videotoolbox, hevc_nvenc or hevc_vaapi. It "
+                                   "uses video_quality from the configuration file if it's the configured "
+                                   "video_encoder. Otherwise the common encoders use a quality that roughly matches "
+                                   "libx265 at 20, and others use their own default. The configuration file documents "
+                                   f"the common encoders. Default: {CONFIG.video_encoder}, or for --preview, ffswak's "
+                                   "choice")
     global_group.add_argument('--audio-encoder', default=CONFIG.audio_encoder,
-        help='Audio encoder for video containers and .m4a, such as aac, aac_at (macOS) or alac (lossless). '
-            'Default: %(default)s')
+                              help="Audio encoder for video containers and .m4a, such as aac, aac_at (macOS) or alac "
+                                   "(lossless). Default: %(default)s")
     global_group.add_argument('-o', '--output-file',
-        help='Output file. The extension chooses the container: .mp4, .mov, .m4v or .mkv for video, or .m4a, .mp3, '
-        '.opus, .flac or .wav for audio only (any video is dropped). An extension alone, such as "-o mp3", chooses '
-        'the container but keeps the generated filename. Relative paths use -O if specified, otherwise the current '
-        'directory. Absolute paths override -O. Existing filenames get a random suffix.')
+                              help="Output file. The extension chooses the container: .mp4, .mov, .m4v or .mkv for "
+                                   "video, or .m4a, .mp3, .opus, .flac or .wav for audio only (any video is dropped). "
+                                   'An extension alone, such as "-o mp3", chooses the container but keeps the '
+                                   "generated filename. Relative paths use -O if specified, otherwise the current "
+                                   "directory. Absolute paths override -O. Existing filenames get a random suffix.")
     global_group.add_argument('-O', '--output-dir', default=None,
-        help=f'Output directory, also used as the base for relative -o paths. '
-        f'Without -o, defaults to {output_dir_description()}.')
-    global_group.add_argument('-d', '--debug', default=False, action='store_true', help='Enable debugging messages')
+                              help=f"Output directory, also used as the base for relative -o paths. "
+                                   f"Without -o, defaults to {output_dir_description()}.")
+    global_group.add_argument('-d', '--debug', default=False, action='store_true', help="Enable debugging messages")
 
-    global_group.add_argument('--help', action='help', help='Show this help message and exit.')
-    global_group.add_argument('--version', action='version', version=f'%(prog)s {package_version()}',
-        help='Show the package version and exit.')
+    global_group.add_argument('--help', action='help', help="Show this help message and exit.")
+    global_group.add_argument('--version', action='version', version=f"%(prog)s {package_version()}",
+                              help="Show the package version and exit.")
 
     clip_group = parser.add_argument_group('Per-File Options',
-        description='Options for each input file. Can be specified at the global or per-file level.')
+                                           description="Options for each input file. Can be specified at the global "
+                                                       "or per-file level.")
 
     add_clip_options(clip_group)
 
@@ -2215,11 +2348,15 @@ class ClipArgumentParser(argparse.ArgumentParser):
         # These options are per-file only
         self.add_argument('input_file', type=video_file_type)
         self.add_argument('time_ranges', type=time_range_type, nargs='*',
-            help='Format is start-end, where the times are in TIME FORMAT, or empty to indicate the start or end of the '
-            'video')
+                          help="Format is start-end, where the times are in TIME FORMAT, or empty to indicate the "
+                               "start or end of the video")
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def format_usage(self):
         return self._global_parser.format_usage()
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def format_help(self):
         return self._global_parser.format_help()
@@ -2244,7 +2381,7 @@ def dimensions_type(arg_value):
         return DimensionLimit(limit_type, width, height)
     except (TypeError, ValueError, OverflowError):
         raise argparse.ArgumentTypeError(f'Invalid dimensions format: "{arg_value}". Expected format is ".5", '
-            '".5,1", "16:9", or "1280x720"')
+                                         '".5,1", "16:9", or "1280x720"')
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2267,18 +2404,19 @@ def crop_size_type(arg_value):
 
         if not math.isfinite(width) or not math.isfinite(height) or width <= 0 or height <= 0:
             raise ValueError
+
         if crop_type == CropType.FRACTION and (width > 1 or height > 1):
             raise ValueError
 
         return (crop_type, width, height)
     except (TypeError, ValueError, OverflowError):
         raise argparse.ArgumentTypeError(f'Invalid crop format: "{arg_value}". '
-            'Expected format is ".5", ".5,.9", "16:9", or "1280x720"')
+                                         'Expected format is ".5", ".5,.9", "16:9", or "1280x720"')
 
 #-----------------------------------------------------------------------------------------------------------------------
 
 def crop_location_type(arg_value):
-    symbolic_positions = ['lt', 'ct', 'rt', 'lm', 'cm', 'rm', 'lb', 'cb', 'rb' ]
+    symbolic_positions = ['lt', 'ct', 'rt', 'lm', 'cm', 'rm', 'lb', 'cb', 'rb']
 
     try:
         if ',' in arg_value:
@@ -2303,8 +2441,8 @@ def crop_location_type(arg_value):
 
         return (x, y)
     except ValueError:
-        raise argparse.ArgumentTypeError(f'Invalid crop location: "{arg_value}". '
-            'Expected format is "lt", "ct", "rt", "lm", "cm", "rm", "lb", "cb", "rb", or "x,y"')
+        raise argparse.ArgumentTypeError(f'Invalid crop location: "{arg_value}". Expected format is "lt", "ct", '
+                                         '"rt", "lm", "cm", "rm", "lb", "cb", "rb", or "x,y"')
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2317,13 +2455,14 @@ def nonnegative_time_type(arg_value):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def is_time_range(arg_value):
-    parts = arg_value.split("-")
+    parts = arg_value.split('-')
     if len(parts) != 2:
         return False
 
     start_string, end_string = parts
 
     if start_string != '' and not is_time_string(start_string): return False
+
     if end_string != '' and not is_time_string(end_string): return False
 
     return True
@@ -2348,12 +2487,12 @@ def in_seconds(time_string):
     rest, _, fraction_digits = time_string.partition('.')
 
     if fraction_digits and not fraction_digits.isdigit():
-        raise ValueError(f'{time_string} has an invalid fractional second')
+        raise ValueError(f"{time_string} has an invalid fractional second")
 
     if rest.count(':') > 2:
         raise ValueError(f'{time_string} has more than two ":"')
 
-    hours, minutes, seconds = (['0', '0'] + rest.split(":"))[-3:]
+    hours, minutes, seconds = (['0', '0'] + rest.split(':'))[-3:]
 
     seconds = seconds or '0'
 
@@ -2364,11 +2503,11 @@ def in_seconds(time_string):
 
     if hours < 0 or minutes < 0 or seconds < 0 or \
             hours > 0 and minutes > 59 or minutes > 0 and seconds > 59:
-        raise ValueError(f'{time_string} is not a valid [[HH:]MM:]SS value')
+        raise ValueError(f"{time_string} is not a valid [[HH:]MM:]SS value")
 
     total_seconds = 3600 * hours + 60 * minutes + seconds + fraction
     if not math.isfinite(total_seconds) or total_seconds < 0:
-        raise ValueError(f'{time_string} is not a finite, non-negative time')
+        raise ValueError(f"{time_string} is not a finite, non-negative time")
 
     return total_seconds
 
@@ -2382,11 +2521,11 @@ def in_hms(total_seconds, precision=2):
     minutes, seconds = divmod(remaining_seconds, 60)
 
     if precision:
-        seconds_string = f'{seconds:0{precision + 3}.{precision}f}'.rstrip('0').rstrip('.')
+        seconds_string = f"{seconds:0{precision + 3}.{precision}f}".rstrip('0').rstrip('.')
     else:
-        seconds_string = f'{seconds:02.0f}'
+        seconds_string = f"{seconds:02.0f}"
 
-    hms = f'{int(hours)}:{int(minutes):02d}:{seconds_string}'
+    hms = f"{int(hours)}:{int(minutes):02d}:{seconds_string}"
 
     # Remove "00:" values from the start. But leave one 0: so that we get 0:05
     hms = hms.removeprefix('0:').removeprefix('0')
@@ -2404,7 +2543,7 @@ def time_range_type(arg_value):
         if not is_time_range(arg_value):
             raise ValueError
 
-        start_string, end_string = arg_value.split("-")
+        start_string, end_string = arg_value.split('-')
 
         start = 0.0 if start_string == '' else in_seconds(start_string)
         end = None if end_string == '' else in_seconds(end_string)
@@ -2413,7 +2552,8 @@ def time_range_type(arg_value):
 #        if start >= end: raise
     except ValueError:
         raise argparse.ArgumentTypeError(f'Invalid time range format: "{arg_value}". Expected format is start-end, '
-            'where the times are as described in the help, or empty to indicate the start or end of the video')
+                                         "where the times are as described in the help, or empty to indicate the "
+                                         "start or end of the video")
 
     return TimeRange(start, end)
 
@@ -2501,41 +2641,44 @@ def add_clip_options(parser, global_args=None):
         return value if global_args is None else getattr(global_args, name)
 
     parser.add_argument('-cl', '--crop-location', type=crop_location_type,
-        default=default('crop_location', ('c', 'm')),
-        help='Cropped portion should be in the top/middle/bottom and left/center/right. ".2,.3" means 20%% over '
-            'from the left, and 30%% down from the top. 100%% means the right side of the crop window will be '
-            'aligned with the right side of the original video.')
+                        default=default('crop_location', ('c', 'm')),
+                        help='Cropped portion should be in the top/middle/bottom and left/center/right. ".2,.3" means '
+                             "20%% over from the left, and 30%% down from the top. 100%% means the right side of the "
+                             "crop window will be aligned with the right side of the original video.")
     parser.add_argument('-cs', '--crop-size', type=crop_size_type,
-        default=default('crop_size', (CropType.FRACTION, 1.0, 1.0)),
-        help='Cropped portion size. .5 means 50%% as wide and tall; .5,1 means half as wide, full height; '
-            '1280x720 means exactly that size')
+                        default=default('crop_size', (CropType.FRACTION, 1.0, 1.0)),
+                        help="Cropped portion size. .5 means 50%% as wide and tall; .5,1 means half as wide, full "
+                             "height; 1280x720 means exactly that size")
     parser.add_argument('-p', '--speedup', type=positive_float_type, default=default('speedup', 1.0),
-        help='Change the speed. 2 means twice as fast. Audio tempo is adjusted to match.')
+                        help="Change the speed. 2 means twice as fast. Audio tempo is adjusted to match.")
     parser.add_argument('-r', '--rotate', type=rotation_type, default=default('rotate', 0),
-        help='Rotate the video, cropping as needed. Positive values are clockwise.')
+                        help="Rotate the video, cropping as needed. Positive values are clockwise.")
     parser.add_argument('-v', '--volume', type=nonnegative_float_type, default=default('volume', 1.0),
-        help='Modify volume level. 2 means twice as loud. 0 means omit the audio track.')
+                        help="Modify volume level. 2 means twice as loud. 0 means omit the audio track.")
     parser.add_argument('-s', '--stabilize', action='store_true', default=default('stabilize', False),
-        help='Stabilize the video')
+                        help="Stabilize the video")
     parser.add_argument('-t', '--tripod', type=nonnegative_time_type, default=default('tripod', None),
-        help='Enable tripod-mode stabilization, using the frame at the specified time as the reference.')
+                        help="Enable tripod-mode stabilization, using the frame at the specified time as the "
+                             "reference.")
     parser.add_argument('-R', '--reverse', action='store_true', default=default('reverse', False),
-        help='Reverse the clip.')
+                        help="Reverse the clip.")
     parser.add_argument('-T', '--transition-duration', type=nonnegative_time_type,
-        default=default('transition_duration', 0.5),
-        help='Transition duration when concatenating ranges, in TIME FORMAT.')
+                        default=default('transition_duration', 0.5),
+                        help="Transition duration when concatenating ranges, in TIME FORMAT.")
     parser.add_argument('-I', '--interlace-test', action='store_true', default=default('interlace_test', False),
-        help='Enable testing the video for interlacing.')
+                        help="Enable testing the video for interlacing.")
     parser.add_argument('-L', '--lut', type=lut_file_type, default=default('lut', None),
-        help='Apply a 3D LUT, such as a .cube file, to grade the colors.')
+                        help="Apply a 3D LUT, such as a .cube file, to grade the colors.")
     parser.add_argument('--lut-input', choices=LUT_INPUTS, default=default('lut_input', CONFIG.lut_input),
-        help='The kind of video the LUT is made for: hlg (iPhone HDR), pq (HDR10) or sdr. ffswak warns when a clip '
-            'is a different kind. Default: %(default)s')
+                        help="The kind of video the LUT is made for: hlg (iPhone HDR), pq (HDR10) or sdr. ffswak "
+                             "warns when a clip is a different kind. Default: %(default)s")
 
 #-----------------------------------------------------------------------------------------------------------------------
 
 # Per-file options whose value is a file
 FILE_VALUED_OPTIONS = {'-L', '--lut'}
+
+#-----------------------------------------------------------------------------------------------------------------------
 
 def split_clip_args(remainder_args, global_parser):
     blocks = []
@@ -2563,8 +2706,8 @@ def split_clip_args(remainder_args, global_parser):
         if found_file:
             blocks += [current_block]
         else:
-            global_parser.error(f'Extra arguments found while parsing multi-file input. (Does the input file exist?): '
-                f'{current_block}')
+            global_parser.error(f"Extra arguments found while parsing multi-file input. (Does the input file exist?): "
+                                f"{current_block}")
 
     return blocks
 
@@ -2573,7 +2716,7 @@ def split_clip_args(remainder_args, global_parser):
 # Flatten the structure so that the video is a series of clips, each with a start and end
 def make_clips(clip_args, timeline):
     if len(clip_args.time_ranges) == 0:
-        time_ranges = [ TimeRange(0, None) ]
+        time_ranges = [TimeRange(0, None)]
     else:
         time_ranges = clip_args.time_ranges
         del clip_args.time_ranges
@@ -2591,7 +2734,7 @@ def make_clips(clip_args, timeline):
         attrs['index'] = len(timeline)
         attrs['ignore_video'] = timeline.audio_only_requested
 
-        timeline += [ Clip(**attrs) ]
+        timeline += [Clip(**attrs)]
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2621,8 +2764,8 @@ def validate_output_extension(parser, output_file):
     if extension in OUTPUT_CONTAINERS:
         return
 
-    description = f'extension {extension}' if extension else 'no extension'
-    parser.error(f'Output file {output_file} has {description}. Supported extensions: {supported}')
+    description = f"extension {extension}" if extension else 'no extension'
+    parser.error(f"Output file {output_file} has {description}. Supported extensions: {supported}")
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2642,7 +2785,7 @@ def parse_arguments():
 
         if clips_argv < original_args[-len(clips_argv):]:
             cprint('[red]Found options within the input files and time ranges. Please use "--"'
-                'to specify per-file options, or place global options before input files.[/]')
+                   "to specify per-file options, or place global options before input files.[/]")
             sys.exit(1)
 
     if global_args.debug:
@@ -2657,11 +2800,11 @@ def parse_arguments():
 
     timeline = Timeline(global_args)
 
-    dprint(f'Parsing remaining arguments {clips_argv}')
+    dprint(f"Parsing remaining arguments {clips_argv}")
 
     # Process per-input options and time ranges
     for file_number, arg_block in enumerate(split_clip_args(clips_argv, global_parser)):
-        dprint(f'- Parsed argument block {arg_block}')
+        dprint(f"- Parsed argument block {arg_block}")
         file_parser = ClipArgumentParser(global_parser, global_args)
         clip_args, remaining_args = file_parser.parse_known_args(arg_block)
 
@@ -2675,8 +2818,8 @@ def parse_arguments():
         make_clips(clip_args, timeline)
 
     if timeline.audio_only_requested and timeline.max_audio_bitrate is None:
-        global_parser.error(f'Cannot write an audio-only {timeline.requested_extension} file: no input has an audio '
-            'track to use.')
+        global_parser.error(f"Cannot write an audio-only {timeline.requested_extension} file: no input has an audio "
+                            "track to use.")
 
     timeline.adjust_clip_durations_for_transitions()
 
@@ -2686,10 +2829,10 @@ def parse_arguments():
     # To force debug output to go before the "Timeline information" line below
     timeline.output_duration
 
-    dprint(f'Timeline information:')
+    dprint(f"Timeline information:")
     dprint(str(timeline), prefix='- ', paths=[timeline.output_file])
 
-    dprint(f'Timeline clips:')
+    dprint(f"Timeline clips:")
     dprint(pformat([vars(f) for f in timeline], width=CONSOLE.width))
 
     return timeline
@@ -2706,12 +2849,12 @@ def dprint_command(text, command):
 
 def print_command(text, command):
     if text:
-        cprint(f'[violet]{text}[/]:')
+        cprint(f"[violet]{text}[/]:")
 
     if command is None:
         str_command = str(command)
     else:
-        str_command = " ".join([command[0]] + [shlex.quote(j) for j in command[1:]])
+        str_command = ' '.join([command[0]] + [shlex.quote(j) for j in command[1:]])
 
     cprint(str_command, style='royal_blue1', highlight=False, markup=False, soft_wrap=True)
 
@@ -2741,18 +2884,18 @@ def encoded_file_not_much_smaller(timeline):
         smaller_or_larger = 'smaller'
         percent_difference = 100 * (input_size - output_size) / input_size
 
-    percent_difference_text = f' ({percent_difference:.0f}% {smaller_or_larger} than ' \
-        f'the {comparison} of {humanize.naturalsize(input_size)})'
+    percent_difference_text = f" ({percent_difference:.0f}% {smaller_or_larger} than " \
+        f"the {comparison} of {humanize.naturalsize(input_size)})"
 
-    cprint(f'[violet]Output file size is {humanize.naturalsize(output_size)}{percent_difference_text}[/]')
+    cprint(f"[violet]Output file size is {humanize.naturalsize(output_size)}{percent_difference_text}[/]")
 
     if output_size > input_size:
-        cprint(f'[yellow1]WARNING[/]: Output file size is LARGER than the {comparison} '
-            f'({humanize.naturalsize(output_size)} > {humanize.naturalsize(input_size)})')
+        cprint(f"[yellow1]WARNING[/]: Output file size is LARGER than the {comparison} "
+               f"({humanize.naturalsize(output_size)} > {humanize.naturalsize(input_size)})")
     elif percent_difference < CONFIG.warning_threshold:
-        cprint(f'[yellow1]WARNING[/]: Output file size is only {percent_difference:.0f}% smaller than '
-            f'the {comparison} '
-            f'({humanize.naturalsize(output_size)} > {humanize.naturalsize(input_size)})')
+        cprint(f"[yellow1]WARNING[/]: Output file size is only {percent_difference:.0f}% smaller than "
+               f"the {comparison} "
+               f"({humanize.naturalsize(output_size)} > {humanize.naturalsize(input_size)})")
 
     return output_size > input_size or percent_difference < CONFIG.copy_threshold
 
@@ -2830,8 +2973,8 @@ def compute_trim(clip, video_or_audio, kind, skip_stabilization=False):
 
     trim_filters = []
 
-    trim_filters += [Filter(f'{prefix}trim', [], trim_params)]
-    trim_filters += [Filter(f'{prefix}setpts', ['PTS-STARTPTS'], {})]
+    trim_filters += [Filter(f"{prefix}trim", [], trim_params)]
+    trim_filters += [Filter(f"{prefix}setpts", ['PTS-STARTPTS'], {})]
 
     return trim_filters
 
@@ -2841,7 +2984,7 @@ def compute_video_speedup(clip):
     if clip.speedup == 1.0:
         return []
 
-    return [Filter('setpts', [f'PTS/{clip.speedup}'], {})]
+    return [Filter('setpts', [f"PTS/{clip.speedup}"], {})]
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2915,7 +3058,7 @@ def compute_rotation(clip):
     ogar = math.radians(clip.rotate)
 
     # Make it even for the encoder, rounding up
-    return [Filter('rotate', [ogar], {'ow': f'ceil(rotw({ogar})/2)*2', 'oh': f'ceil(roth({ogar})/2)*2'}),
+    return [Filter('rotate', [ogar], {'ow': f"ceil(rotw({ogar})/2)*2", 'oh': f"ceil(roth({ogar})/2)*2"}),
             Filter('pad', ['iw+2', 'ih+2'], {})] + compute_crop(crop)
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -2927,35 +3070,35 @@ def compute_crop(crop):
     if crop.x == 'l':
         x_pos = '0'
     elif crop.x == 'c':
-        x_pos = f'(iw-ow)/2'
+        x_pos = f"(iw-ow)/2"
     elif crop.x == 'r':
-        x_pos = f'iw-ow'
+        x_pos = f"iw-ow"
     else:
         # it's a fractional offset
-        x_pos = f'(iw-ow)*{crop.x}'
+        x_pos = f"(iw-ow)*{crop.x}"
 
     if crop.y == 't':
         y_pos = '0'
     elif crop.y == 'm':
-        y_pos = f'(ih-oh)/2'
+        y_pos = f"(ih-oh)/2"
     elif crop.y == 'b':
-        y_pos = f'ih-oh'
+        y_pos = f"ih-oh"
     else:
         # it's a fractional offset
-        y_pos = f'(ih-oh)*{crop.y}'
+        y_pos = f"(ih-oh)*{crop.y}"
 
     # Make it even for the encoder. Round down
     if crop.type == CropType.PIXELS:
-        width = f'trunc({crop.width}/2)*2'
-        height = f'trunc({crop.height}/2)*2'
+        width = f"trunc({crop.width}/2)*2"
+        height = f"trunc({crop.height}/2)*2"
     elif crop.type == CropType.ASPECT:
         ar = crop.aspect_ratio
 
-        width = f'trunc((if(gte(iw/ih,{ar}),ih*{ar},iw))/2)*2'
-        height = f'trunc((if(gte(iw/ih,{ar}),ih,iw/{ar}))/2)*2'
+        width = f"trunc((if(gte(iw/ih,{ar}),ih*{ar},iw))/2)*2"
+        height = f"trunc((if(gte(iw/ih,{ar}),ih,iw/{ar}))/2)*2"
     elif crop.type == CropType.FRACTION:
-        width = f'trunc({crop.width}*iw/2)*2'
-        height = f'trunc({crop.height}*ih/2)*2'
+        width = f"trunc({crop.width}*iw/2)*2"
+        height = f"trunc({crop.height}*ih/2)*2"
     else:
         assert(False)
 
@@ -2971,8 +3114,8 @@ def compute_reverse(is_reversed, video_or_audio):
 
     reverse_filters = []
 
-    reverse_filters += [Filter(f'{prefix}reverse', [], {})]
-    reverse_filters += [Filter(f'{prefix}setpts', ['PTS-STARTPTS'], {})]
+    reverse_filters += [Filter(f"{prefix}reverse", [], {})]
+    reverse_filters += [Filter(f"{prefix}setpts", ['PTS-STARTPTS'], {})]
 
     return reverse_filters
 
@@ -3040,20 +3183,25 @@ def compute_lut(clip):
     matrix = {} if clip.color_space in (None, 'unknown') else {'in_color_matrix': clip.color_space}
 
     filters = []
+
     if not is_rgb:
         filters += [Filter('scale', [], matrix)]
+
     filters += [Filter('format', [], {'pix_fmts': 'gbrpf32le'}),
-        Filter('lut3d', [], {'file': clip.lut, 'interp': 'tetrahedral'})]
+                Filter('lut3d', [], {'file': clip.lut, 'interp': 'tetrahedral'})]
+
     if is_rgb:
         filters += [Filter('format', [], {'pix_fmts': pixel_format['output_format']})]
     else:
         out_matrix = {} if not matrix else {'out_color_matrix': clip.color_space}
         out_range = 'full' if pixel_format['family'] == 'yuvj' else 'limited'
         filters += [Filter('scale', [], {**out_matrix, 'out_range': out_range}),
-            Filter('format', [], {'pix_fmts': pixel_format['output_format']})]
+                    Filter('format', [], {'pix_fmts': pixel_format['output_format']})]
 
     tags = {name: value for name, value in (('color_primaries', clip.color_primaries),
-        ('color_trc', clip.color_transfer), ('colorspace', clip.color_space)) if value not in (None, 'unknown')}
+                                            ('color_trc', clip.color_transfer), ('colorspace', clip.color_space))
+            if value not in (None, 'unknown')}
+
     if tags:
         filters += [Filter('setparams', [], tags)]
 
@@ -3072,11 +3220,11 @@ def compute_color(clip, timeline):
     matrices = [item.color_space for item in visual_clips]
     sdr_matrices = {'bt709', 'bt470bg', 'smpte170m', 'smpte240m', 'fcc'}
     if (len(set(matrices)) > 1 and all(matrix in sdr_matrices for matrix in matrices)
-            and all(parse_pixel_format(item.pixel_format)['family'] in ('yuv', 'yuvj', 'yuva')
-                    for item in visual_clips)):
+        and all(parse_pixel_format(item.pixel_format)['family'] in ('yuv', 'yuvj', 'yuva')
+                for item in visual_clips)):
         target = matrices[0]
         return [Filter('scale', [], {'in_color_matrix': clip.color_space, 'out_color_matrix': target,
-                                    'out_range': 'limited'}),
+                                     'out_range': 'limited'}),
                 Filter('format', [], {'pix_fmts': timeline.max_pixel_format}),
                 Filter('setparams', [], {'colorspace': target, 'range': 'limited'})]
 
@@ -3092,13 +3240,14 @@ def compute_scale(clip, timeline):
         return []
 
     filters = [Filter('scale', [], {'w': clip.output_dims.width, 'h': clip.output_dims.height,
-            'force_original_aspect_ratio': 'decrease'})]
+                                    'force_original_aspect_ratio': 'decrease'})]
 
     if clip.output_dims != timeline.output_dims:
-        x = int( (timeline.output_dims.width - clip.output_dims.width) / 2 )
-        y = int( (timeline.output_dims.height - clip.output_dims.height) / 2 )
+        x = int((timeline.output_dims.width - clip.output_dims.width) / 2)
+        y = int((timeline.output_dims.height - clip.output_dims.height) / 2)
 
-        filters += [Filter('pad', [], {'w': timeline.output_dims.width, 'h': timeline.output_dims.height, 'x': x, 'y': y})]
+        filters += [Filter('pad', [], {'w': timeline.output_dims.width, 'h': timeline.output_dims.height,
+                                       'x': x, 'y': y})]
 
     return filters
 
@@ -3132,7 +3281,7 @@ def build_audio_stream_filters(timeline, clip, kind):
 
 def blank_audio(clip):
     return [Filter('anullsrc', [], {'sample_rate': 44100, 'channel_layout': 'stereo',
-        'duration': clip.output_duration})]
+                                    'duration': clip.output_duration})]
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3148,10 +3297,10 @@ def build_video_transition(clip, offset):
     assert(offset >= 0)
 
     if clip.transition_duration == 0:
-        clip.video_transition_filter = Filter('concat', [], { 'n': 2, 'v': 1, 'a': 0 })
+        clip.video_transition_filter = Filter('concat', [], {'n': 2, 'v': 1, 'a': 0})
     else:
         clip.video_transition_filter = Filter('xfade', [], {
-            'transition': 'fade', 'duration': clip.transition_duration, 'offset': offset })
+            'transition': 'fade', 'duration': clip.transition_duration, 'offset': offset})
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3159,9 +3308,9 @@ def build_audio_transition(clip, offset):
     assert(offset >= 0)
 
     if clip.transition_duration == 0:
-        clip.audio_transition_filter = Filter('concat', [], { 'n': 2, 'v': 0, 'a': 1 })
+        clip.audio_transition_filter = Filter('concat', [], {'n': 2, 'v': 0, 'a': 1})
     else:
-        clip.audio_transition_filter = Filter('acrossfade', [], { 'duration': clip.transition_duration })
+        clip.audio_transition_filter = Filter('acrossfade', [], {'duration': clip.transition_duration})
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3191,14 +3340,14 @@ def build_av_filters(timeline, kind, skip_stabilization):
             offset += clip.output_duration
 
     for clip in timeline:
-        dprint(f'Clip {clip.index}:')
-        dprint('- Video filters:')
+        dprint(f"Clip {clip.index}:")
+        dprint("- Video filters:")
         dprint(pformat(clip.video_filters), prefix='  ')
-        dprint('- Audio filters:')
+        dprint("- Audio filters:")
         dprint(pformat(clip.audio_filters), prefix='  ')
-        dprint('- Video transition filter:')
+        dprint("- Video transition filter:")
         dprint(pformat(clip.video_transition_filter), prefix='  ')
-        dprint('- Audio transition filter:')
+        dprint("- Audio transition filter:")
         dprint(pformat(clip.audio_transition_filter), prefix='  ')
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -3208,27 +3357,35 @@ try:
 except (psutil.AccessDenied, PermissionError):
     pass
 
+#-----------------------------------------------------------------------------------------------------------------------
+
 class TemporaryFiles:
     def __init__(self):
         self.paths = []
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def create(self, input_file, extension=None, directory=None):
         basename = os.path.basename(input_file)
         root, input_extension = os.path.splitext(basename)
         suffix = extension if extension is not None else input_extension
 
-        temporary_file = tempfile.NamedTemporaryFile(mode='w+', prefix=f'{root}-', suffix=suffix, delete=False,
-            dir=directory)
+        temporary_file = tempfile.NamedTemporaryFile(mode='w+', prefix=f"{root}-", suffix=suffix, delete=False,
+                                                     dir=directory)
         temporary_file.close()
         self.paths.append(temporary_file.name)
         os.remove(temporary_file.name)
 
         return temporary_file.name
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def cleanup(self):
         for path in self.paths:
             if os.path.exists(path):
                 os.remove(path)
+
+#-----------------------------------------------------------------------------------------------------------------------
 
 _temporary_files = TemporaryFiles()
 atexit.register(_temporary_files.cleanup)
@@ -3251,7 +3408,7 @@ def build_prep_command(timeline, skip_stabilization=False):
     f_outputs = []
 
     for clip in timeline:
-        f_input = ffmpeg.input( unique_input_file(clip.input_file) )
+        f_input = ffmpeg.input(unique_input_file(clip.input_file))
 
         if clip.video_filters != []:
             f_video = f_input.video
@@ -3261,7 +3418,7 @@ def build_prep_command(timeline, skip_stabilization=False):
 
             # For prep runs, dump output and don't add encoding options. Also add metadata so that I can know which
             # ffmpeg stream is which
-            f_outputs += [ ffmpeg.output(f_video, '-', **{'metadata:s:v:0': f'clip={clip.index}'}, f='null') ]
+            f_outputs += [ffmpeg.output(f_video, '-', **{'metadata:s:v:0': f"clip={clip.index}"}, f='null')]
 
     return f_outputs
 
@@ -3274,10 +3431,10 @@ def make_blank_1s_video(color=None, size=None, duration=1, rate=None):
 
     blank_video_file = _temporary_files.create('blank.mp4', extension='.mp4')
 
-    command = [CONFIG.ffmpeg, '-f', 'lavfi', '-i', f'color=color={color}:size={size}:duration=1:rate={rate}',
-        blank_video_file]
+    command = [CONFIG.ffmpeg, '-f', 'lavfi', '-i', f"color=color={color}:size={size}:duration=1:rate={rate}",
+               blank_video_file]
 
-    dprint_command('Blank video command', command)
+    dprint_command("Blank video command", command)
 
     run_ffmpeg(command, blank_video_file)
 
@@ -3294,21 +3451,24 @@ def build_video_encode_command(timeline):
         # A preview decodes with the hardware where that was measured to help, on the encoder's GPU. FFmpeg falls back
         # to software decoding for video the hardware can't decode.
         input_options = {}
+
         if timeline.preview and timeline.video_encoder.preview_hwaccel is not None:
             input_options['hwaccel'] = timeline.video_encoder.preview_hwaccel
+
             if timeline.video_encoder.device_option is not None and timeline.video_encoder_device is not None:
                 input_options['hwaccel_device'] = timeline.video_encoder_device
+
         f_input = ffmpeg.input(clip.encode_video_input, **input_options)
 
-        dprint(f'- Building video pipeline for clip {clip.index}')
+        dprint(f"- Building video pipeline for clip {clip.index}")
 
         if clip.video_filters == [] or clip.video_filters[0].name != 'color':
-            dprint(f'  - Video: Using input file {clip.input_file}', paths=[clip.input_file])
+            dprint(f"  - Video: Using input file {clip.input_file}", paths=[clip.input_file])
 
             f_video = f_input.video
             video_filters = clip.video_filters
         else:
-            dprint(f'  - Video: Creating blank video file')
+            dprint(f"  - Video: Creating blank video file")
 
             # Convert the "color" input source in a real file because ffmpeg-python doesn't know how to do it in the
             # filtergraph
@@ -3316,10 +3476,11 @@ def build_video_encode_command(timeline):
 
             f_video = ffmpeg.input(blank_video_filename).video
 
-            video_filters = [Filter('setpts', [f'PTS*{clip.output_duration}'], {})] + \
-                    compute_fps(timeline, clip, timeline.max_avg_frame_rate) + compute_timebase(timeline) + clip.video_filters[1:]
+            video_filters = [Filter('setpts', [f"PTS*{clip.output_duration}"], {})] + \
+                            compute_fps(timeline, clip, timeline.max_avg_frame_rate) + compute_timebase(timeline) + \
+                            clip.video_filters[1:]
 
-        dprint('    - Video filters:')
+        dprint("    - Video filters:")
         dprint(pformat(video_filters), prefix='      ')
 
         for v_filter in video_filters:
@@ -3327,12 +3488,12 @@ def build_video_encode_command(timeline):
 
         # Transitions
         if f_previous_video is not None:
-            dprint(f'  - Applying video transition filter between clip {clip.index-1} and clip {clip.index}')
+            dprint(f"  - Applying video transition filter between clip {clip.index-1} and clip {clip.index}")
             dprint(pformat(clip.video_transition_filter), prefix='    ')
 
             transition = clip.video_transition_filter
             f_video = ffmpeg.filter([f_previous_video, f_video], transition.name, *transition.args,
-                **transition.options)
+                                    **transition.options)
 
         f_previous_video = f_video
 
@@ -3351,19 +3512,19 @@ def build_audio_encode_command(timeline):
         clip.encode_audio_input = unique_input_file(clip.input_file)
         f_input = ffmpeg.input(clip.encode_audio_input)
 
-        dprint(f'- Building audio pipeline for clip {clip.index}')
+        dprint(f"- Building audio pipeline for clip {clip.index}")
 
         # Audio
         if timeline.max_audio_bitrate is None:
             continue
 
         if clip.audio_filters == [] or clip.audio_filters[0].name != 'anullsrc':
-            dprint(f'  - Audio: Using input file {clip.input_file}', paths=[clip.input_file])
+            dprint(f"  - Audio: Using input file {clip.input_file}", paths=[clip.input_file])
 
-            f_audio = f_input[f'a:{clip.audio_stream_index}']
+            f_audio = f_input[f"a:{clip.audio_stream_index}"]
             audio_filters = clip.audio_filters
         else:
-            dprint(f'  - Audio: Generating silence from a lavfi input')
+            dprint(f"  - Audio: Generating silence from a lavfi input")
 
             # Use anullsrc as a lavfi input (-f lavfi -i anullsrc=...), rather than
             # constructing a source node inside ffmpeg-python's filtergraph. This
@@ -3372,11 +3533,11 @@ def build_audio_encode_command(timeline):
             # on this silence when sound follows it; see check_aac_silence_hang.)
             silence = clip.audio_filters[0].options
             f_audio = ffmpeg.input(
-                f'anullsrc=r={silence["sample_rate"]}:cl={silence["channel_layout"]}:d={silence["duration"]}',
+                f"anullsrc=r={silence['sample_rate']}:cl={silence['channel_layout']}:d={silence['duration']}",
                 f='lavfi').audio
             audio_filters = clip.audio_filters[1:]
 
-        dprint('    - Audio filters:')
+        dprint("    - Audio filters:")
         dprint(pformat(audio_filters), prefix='      ')
 
         for a_filter in audio_filters:
@@ -3384,12 +3545,12 @@ def build_audio_encode_command(timeline):
 
         # Transitions
         if f_previous_audio is not None:
-            dprint(f'  - Applying audio transition filter between clip {clip.index-1} and clip {clip.index}')
+            dprint(f"  - Applying audio transition filter between clip {clip.index-1} and clip {clip.index}")
             dprint(pformat(clip.audio_transition_filter), prefix='      ')
 
             transition = clip.audio_transition_filter
             f_audio = ffmpeg.filter([f_previous_audio, f_audio], transition.name, *transition.args,
-                **transition.options)
+                                    **transition.options)
 
         f_previous_audio = f_audio
 
@@ -3412,19 +3573,19 @@ def parse_to_dtu(iso8601_time):
         dt_str_no_z = iso8601_time.rstrip('Z')
 
         try:
-            dt_naive = datetime.datetime.strptime(dt_str_no_z, "%Y-%m-%dT%H:%M:%S.%f")
+            dt_naive = datetime.datetime.strptime(dt_str_no_z, '%Y-%m-%dT%H:%M:%S.%f')
             return dt_naive.replace(tzinfo=datetime.timezone.utc)
         except ValueError as e:
             raise ValueError(f"Could not parse time string '{iso8601_time}'. Original error: {e}")
 
-    raise ValueError('unknown time format')
+    raise ValueError("unknown time format")
 
 #-----------------------------------------------------------------------------------------------------------------------
 
 def adjust_iso8601_time(iso8601_time, offset):
     dt_new = parse_to_dtu(iso8601_time) + datetime.timedelta(seconds=offset)
 
-    return dt_new.strftime("%Y-%m-%dT%H:%M:%S.%f") + 'Z'
+    return dt_new.strftime('%Y-%m-%dT%H:%M:%S.%f') + 'Z'
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3433,7 +3594,7 @@ def file_creation_time_iso8601(filepath, offset=0):
 
     utc_dt = datetime.datetime.fromtimestamp(timestamp_seconds, tz=datetime.timezone.utc)
 
-    return adjust_iso8601_time(utc_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), offset)
+    return adjust_iso8601_time(utc_dt.strftime('%Y-%m-%dT%H:%M:%S.%fZ'), offset)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3458,7 +3619,8 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
             encoder = timeline.video_encoder
             named_params['vcodec'] = encoder.name
             named_params.update(encoder.encode_options(timeline.max_pixel_format, timeline.video_quality,
-                timeline.max_video_bitrate, timeline.video_encoder_device, preview=timeline.preview))
+                                                       timeline.max_video_bitrate, timeline.video_encoder_device,
+                                                       preview=timeline.preview))
             uploads_video = encoder.upload_pixel_formats is not None
 
             # Needed for thumbnails to work on Mac
@@ -3482,6 +3644,7 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
             audio_encoder, audio_bitrate = container.audio_encoding(timeline.audio_encoder)
             require_encoder(audio_encoder, container.extension)
             named_params['acodec'] = audio_encoder
+
             if audio_bitrate is not None:
                 named_params['audio_bitrate'] = audio_bitrate
 
@@ -3501,7 +3664,7 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
 def build_encode_command(timeline):
     build_av_filters(timeline, 'encode', skip_stabilization=False)
 
-    dprint('Using ffmpeg-python to build the ffmpeg encode command line')
+    dprint("Using ffmpeg-python to build the ffmpeg encode command line")
 
     f_previous_video = build_video_encode_command(timeline) if timeline.max_video_bitrate is not None else None
     f_previous_audio = build_audio_encode_command(timeline)
@@ -3517,7 +3680,7 @@ def add_output_metadata_options(command, output_file, metadata):
     metadata_options = []
 
     for key, value in metadata.items():
-        metadata_options += ['-metadata:g', f'{key}={value}']
+        metadata_options += ['-metadata:g', f"{key}={value}"]
 
     return command[:output_index] + metadata_options + command[output_index:]
 
@@ -3537,14 +3700,14 @@ def build_copy_command(timeline):
     # Ignore the transpose filter. We'll handle it in metadata instead with the -display_rotation argument to the run
     # command
     # This is the reverse of what the user specified. Positive values are *counter-clockwise*
-    params = { 'filename': unique_input_file(clip.input_file) }
+    params = {'filename': unique_input_file(clip.input_file)}
 
     if clip.rotate:
         params['display_rotation'] = int(-(-clip.presentation_rotation + clip.rotate))
 
-    f_input = ffmpeg.input( **params )
+    f_input = ffmpeg.input(**params)
 
-    dprint(f'- Building video pipeline for clip {clip.index}')
+    dprint(f"- Building video pipeline for clip {clip.index}")
 
     assert(all(video_filter.name == 'transpose' for video_filter in clip.video_filters))
 
@@ -3559,7 +3722,7 @@ def build_copy_command(timeline):
 # size=   19309KiB time=00:13:22.90 bitrate= 197.0kbits/s speed=81.7x elapsed=0:00:09.82
 
 def time_completion(line):
-    match = re.search(r"\btime=\s*([0-9:.]+)", line)
+    match = re.search(r'\btime=\s*([0-9:.]+)', line)
     if match:
         return in_seconds(match.group(1))
 
@@ -3626,29 +3789,38 @@ class SourcePacketTally:
             for index, clip in enumerate(timeline):
                 clip.source_packet_size = None
                 streams = []
+
                 if clip.input_dims is not None and not (clip.video_filters and clip.video_filters[0].name == 'color'):
                     streams.append(('v:0', clip.encode_video_input))
-                if clip.audio_stream_index is not None and not (clip.audio_filters and clip.audio_filters[0].name == 'anullsrc'):
-                    streams.append((f'a:{clip.audio_stream_index}', clip.encode_audio_input))
+
+                if clip.audio_stream_index is not None and \
+                        not (clip.audio_filters and clip.audio_filters[0].name == 'anullsrc'):
+                    streams.append((f"a:{clip.audio_stream_index}", clip.encode_audio_input))
+
                 if not streams:
                     continue
+
                 self.expected_streams[index] = len(streams)
                 self.seen_streams[index] = set()
                 reader, writer = os.pipe()
                 self.readers[reader] = index
                 self.writers.append(writer)
+
                 for stream, input_path in streams:
                     # Reuse this clip's existing demuxer, rather than extending an earlier
                     # occurrence of the same file to a later clip's end time.
                     source_index = next(i for i, path in enumerate(inputs) if
-                        (path == input_path if input_path is not None else
-                         os.path.realpath(path) == os.path.realpath(clip.input_file)))
-                    self.command += ['-map', f'{source_index}:{stream}']
+                                        (path == input_path if input_path is not None else
+                                         os.path.realpath(path) == os.path.realpath(clip.input_file)))
+                    self.command += ['-map', f"{source_index}:{stream}"]
+
                 self.command += ['-c', 'copy', '-t', str(clip.end), '-avoid_negative_ts', 'disabled',
-                    '-f', 'framecrc', f'pipe:{writer}']
+                                 '-f', 'framecrc', f"pipe:{writer}"]
         except BaseException:
             self.close()
             raise
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def consume(self, index, line):
         try:
@@ -3660,7 +3832,7 @@ class SourcePacketTally:
                 stream, pts, duration, size = int(stream), int(pts), int(duration), int(size)
 
                 if pts == -(1 << 63) or size < 0:
-                    raise ValueError('Missing timestamp or invalid packet size')
+                    raise ValueError("Missing timestamp or invalid packet size")
 
                 timestamp = pts * self.timebases[index, stream]
                 self.seen_streams[index].add(stream)
@@ -3691,31 +3863,44 @@ class SourcePacketTally:
         except (ValueError, KeyError, ZeroDivisionError):
             self.invalid.add(index)
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def bytes_before(self, index, source_time):
         """Approximate source bytes before source_time, spreading each second's bytes evenly over that second."""
         whole_second = math.floor(source_time)
         total = 0
+
         for second, size in self.bytes_by_second[index].items():
             if second < whole_second:
                 total += size
             elif second == whole_second:
                 total += size * (source_time - whole_second)
+
         return float(total)
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def finish(self):
         for index, clip in enumerate(self.timeline):
             complete = len(self.seen_streams.get(index, ())) == self.expected_streams.get(index, 0)
             clip.source_packet_size = round(self.sizes[index]) if complete and index not in self.invalid else None
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def close_writers(self):
         for fd in self.writers:
             os.close(fd)
+
         self.writers.clear()
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def close(self):
         self.close_writers()
+
         for fd in self.readers:
             os.close(fd)
+
         self.readers.clear()
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -3741,7 +3926,7 @@ def run_ffmpeg(command, output_file, progress=None, progress_callback=None, pack
         if progress:
             progress.stop()
 
-        cprint('[red]Interrupted. Killing ffmpeg, cleaning up files, and exiting...[/]')
+        cprint("[red]Interrupted. Killing ffmpeg, cleaning up files, and exiting...[/]")
 
         process.send_signal(signal.SIGINT)
 
@@ -3754,7 +3939,7 @@ def run_ffmpeg(command, output_file, progress=None, progress_callback=None, pack
 
     # Use a dictionary to map file descriptors to streams and a buffer to store output
     stdout_fd, stderr_fd = process.stdout.fileno(), process.stderr.fileno()
-    pipes = { stdout_fd: "stdout", stderr_fd: "stderr", }
+    pipes = {stdout_fd: 'stdout', stderr_fd: 'stderr', }
 
     if packet_tally:
         pipes.update({fd: index for fd, index in packet_tally.readers.items()})
@@ -3817,25 +4002,26 @@ def run_ffmpeg(command, output_file, progress=None, progress_callback=None, pack
 
             cleanup_output_file(output_file)
 
-            cprint(f'[red]ffmpeg failed.[/] Command was:')
+            cprint(f"[red]ffmpeg failed.[/] Command was:")
             print_command(None, command)
 
-            cprint(f'[red]Full log:[/]')
+            cprint(f"[red]Full log:[/]")
+
             for line, stream_type in full_output_buffer:
                 if line.endswith('\n'):
                     line = line[:-1]
 
                 rline = CONSOLE.render_str(line, markup=False, highlight=False)
 
-                if stream_type == "stdout":
+                if stream_type == 'stdout':
                     cprint(rline)
                 else:
                     eprint(rline, style='yellow')
 
             sys.exit(return_code)
 
-        return [ f[0] for f in full_output_buffer if f[1] == 'stdout' ], \
-            [ f[0] for f in full_output_buffer if f[1] == 'stderr' ]
+        return [f[0] for f in full_output_buffer if f[1] == 'stdout'], \
+            [f[0] for f in full_output_buffer if f[1] == 'stderr']
     finally:
         signal.signal(signal.SIGINT, original_sigint_handler)
         process.stdout.close()
@@ -3844,13 +4030,13 @@ def run_ffmpeg(command, output_file, progress=None, progress_callback=None, pack
 #-----------------------------------------------------------------------------------------------------------------------
 
 class TimeColumn(ProgressColumn):
-    def render(self, task: "Progress") -> Text:
+    def render(self, task: 'Progress') -> Text:
         return Text(in_hms(task.completed, precision=0), style='progress.remaining')
 
 #-----------------------------------------------------------------------------------------------------------------------
 
 class TimeDescription(ProgressColumn):
-    def render(self, task: "Progress") -> Text:
+    def render(self, task: 'Progress') -> Text:
         if task.finished:
             return Text('elapsed', style='progress.elapsed')
         else:
@@ -3864,7 +4050,7 @@ def output_size_completion(line):
         return None
 
     # ffmpeg's historical "kB" also means 1024 bytes
-    multipliers = { 'B': 1, 'kB': 1024, 'KiB': 1024, 'MB': 1024**2, 'MiB': 1024**2, 'GB': 1024**3, 'GiB': 1024**3 }
+    multipliers = {'B': 1, 'kB': 1024, 'KiB': 1024, 'MB': 1024**2, 'MiB': 1024**2, 'GB': 1024**3, 'GiB': 1024**3}
     return float(match.group(1)) * multipliers[match.group(2)]
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -3891,6 +4077,8 @@ class OutputSizeEstimator:
     # this far behind the latest counted packet so that every packet before the comparison point has been counted.
     TALLY_MARGIN_SECONDS = 1
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def __init__(self, timeline, packet_tally):
         self.tally = packet_tally
         self.output_history = []
@@ -3914,6 +4102,8 @@ class OutputSizeEstimator:
             self.baseline = os.path.getsize(clip.input_file)
         else:
             self.baseline = clip.overall_bitrate * (clip.end - clip.start)
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def update(self, output_time, output_bytes):
         if not self.enabled:
@@ -3957,16 +4147,24 @@ class OutputSizeEstimator:
 
         return self.estimate
 
+    #-------------------------------------------------------------------------------------------------------------------
+
     def _output_bytes_at(self, output_time):
         previous_time, previous_bytes = 0, 0
+
         for sample_time, sample_bytes in self.output_history:
             if sample_time >= output_time:
                 if sample_time == previous_time:
                     return sample_bytes
+
                 fraction = (output_time - previous_time) / (sample_time - previous_time)
                 return previous_bytes + fraction * (sample_bytes - previous_bytes)
+
             previous_time, previous_bytes = sample_time, sample_bytes
+
         return previous_bytes
+
+    #-------------------------------------------------------------------------------------------------------------------
 
     def describe(self):
         if self.estimate is None:
@@ -3974,9 +4172,9 @@ class OutputSizeEstimator:
 
         difference = 100 * (self.estimate - self.baseline) / self.baseline
         if difference > 0:
-            relation = f'{difference:.0f}% larger'
+            relation = f"{difference:.0f}% larger"
         else:
-            relation = f'{-difference:.0f}% smaller'
+            relation = f"{-difference:.0f}% smaller"
 
         if -difference < CONFIG.copy_threshold:
             style = 'red'
@@ -3985,7 +4183,7 @@ class OutputSizeEstimator:
         else:
             style = 'green'
 
-        return Text(f'~{humanize.naturalsize(self.estimate)} ({relation})', style=style)
+        return Text(f"~{humanize.naturalsize(self.estimate)} ({relation})", style=style)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3994,7 +4192,9 @@ class EstimatedSizeColumn(ProgressColumn):
         super().__init__()
         self.estimator = estimator
 
-    def render(self, task: "Progress") -> Text:
+    #-------------------------------------------------------------------------------------------------------------------
+
+    def render(self, task: 'Progress') -> Text:
         description = self.estimator.describe()
 
         # Hide the estimate, and its separator, before there is one and once the actual size is known.
@@ -4006,26 +4206,26 @@ class EstimatedSizeColumn(ProgressColumn):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def run_ffmpeg_with_progress(command, description, output_file, target_seconds, show_time, packet_tally=None,
-        size_estimator=None):
+                             size_estimator=None):
     # Capture all output in a single buffer
     full_output_buffer = []
 
-    columns = [ TextColumn("[progress.description]{task.description}") ] + \
-        ( [ TimeColumn() ] if show_time else [] ) + \
+    columns = [TextColumn('[progress.description]{task.description}')] + \
+        ([TimeColumn()] if show_time else []) + \
         [
             BarColumn(),
-            TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-            "•",
+            TextColumn('[progress.percentage]{task.percentage:>3.0f}%'),
+            '•',
             TimeRemainingColumn(elapsed_when_finished=True, compact=True),
             TimeDescription()
         ] + \
-        ( [ EstimatedSizeColumn(size_estimator) ] if size_estimator is not None and size_estimator.enabled else [] )
+        ([EstimatedSizeColumn(size_estimator)] if size_estimator is not None and size_estimator.enabled else [])
 
     with Progress(*columns) as progress:
-        task = progress.add_task(f'[violet]{description}', total=target_seconds)
+        task = progress.add_task(f"[violet]{description}", total=target_seconds)
 
         def progress_callback(stream_type, line):
-            if stream_type != "stderr":
+            if stream_type != 'stderr':
                 return
 
             completed = time_completion(line)
@@ -4065,31 +4265,31 @@ def prepare(timeline):
         recommended_frames = max(2, smoothing_frames)
         recommended_duration = recommended_frames / analysis_fps
         if clip.output_duration < recommended_duration:
-            cprint(f'[yellow1]WARNING[/]: Clip {clip.index} is too short for the full stabilization '
-                f'window: {clip.output_duration:.2f}s, approximately '
-                f'{clip.output_duration * analysis_fps:.0f} frames; '
-                f'{recommended_frames} frames ({recommended_duration:.2f}s at '
-                f'{float(analysis_fps):.2f} fps) are recommended. '
-                'Stabilization may be ineffective. Consider using a longer clip.')
+            cprint(f"[yellow1]WARNING[/]: Clip {clip.index} is too short for the full stabilization "
+                   f"window: {clip.output_duration:.2f}s, approximately "
+                   f"{clip.output_duration * analysis_fps:.0f} frames; "
+                   f"{recommended_frames} frames ({recommended_duration:.2f}s at "
+                   f"{float(analysis_fps):.2f} fps) are recommended. "
+                   "Stabilization may be ineffective. Consider using a longer clip.")
 
     f_outputs = build_prep_command(timeline)
     command = ffmpeg.compile(f_outputs)
 
-    dprint_command('Preparation command', command)
+    dprint_command("Preparation command", command)
 
     longest_duration_stabilization = max([0] + [clip.output_duration for clip in timeline if clip.stabilize])
 
     # In debug mode, run without stabilization, since it's so slow
     if _debug and longest_duration_stabilization > 0:
-        dprint(f'<Skipping long-running stabilization analysis for debug mode.>')
+        dprint(f"<Skipping long-running stabilization analysis for debug mode.>")
         f_outputs = build_prep_command(timeline, skip_stabilization=True)
         command = ffmpeg.compile(f_outputs)
 
-        dprint_command('Running this preparation command', command)
+        dprint_command("Running this preparation command", command)
 
     if not _debug and longest_duration_stabilization > 0:
-        ffmpeg_stdout, ffmpeg_stderr = run_ffmpeg_with_progress(command, 'Collecting motion information...',
-                None, longest_duration_stabilization, False)
+        ffmpeg_stdout, ffmpeg_stderr = run_ffmpeg_with_progress(command, "Collecting motion information...",
+                                                                None, longest_duration_stabilization, False)
     else:
         # Run quickly and quietly
         ffmpeg_stdout, ffmpeg_stderr = run_ffmpeg(command, None)
@@ -4116,11 +4316,11 @@ def prepare(timeline):
             timeline[clip_index].filtered_dims = current_resolution
             current_resolution = None
 
-    dprint('Extracted dimensions from ffmpeg, after applying filters')
+    dprint("Extracted dimensions from ffmpeg, after applying filters")
 
     for clip in timeline:
-        dprint(f'- Clip {clip.index} has filtered dimensions of {clip.filtered_dims} '
-            f'aspect ratio {clip.filtered_dims.aspect_ratio if clip.filtered_dims else None}')
+        dprint(f"- Clip {clip.index} has filtered dimensions of {clip.filtered_dims} "
+               f"aspect ratio {clip.filtered_dims.aspect_ratio if clip.filtered_dims else None}")
 
     compute_output_dimensions(timeline)
 
@@ -4129,10 +4329,10 @@ def prepare(timeline):
 def encode_timeline(timeline):
     f_output = build_encode_command(timeline)
 
-    dprint_command('Encode command', compile_output_command(f_output, timeline))
+    dprint_command("Encode command", compile_output_command(f_output, timeline))
 
     if _debug:
-        dprint('<Skipping ffmpeg encoding command>')
+        dprint("<Skipping ffmpeg encoding command>")
         return
 
     command = compile_output_command(f_output, timeline, overwrite_output=True)
@@ -4141,15 +4341,15 @@ def encode_timeline(timeline):
 
     try:
         kind = 'audio' if timeline.audio_only_output else 'video'
-        run_ffmpeg_with_progress(tally.command, f'Running ffmpeg to encode {kind}...',
-            timeline.output_file, timeline.output_duration, True, packet_tally=tally,
-            size_estimator=OutputSizeEstimator(timeline, tally))
+        run_ffmpeg_with_progress(tally.command, f"Running ffmpeg to encode {kind}...",
+                                 timeline.output_file, timeline.output_duration, True, packet_tally=tally,
+                                 size_estimator=OutputSizeEstimator(timeline, tally))
         tally.finish()
     finally:
         tally.close()
 
     os.utime(timeline.output_file,
-        (os.path.getatime(timeline[0].input_file), parse_to_dtu(timeline.output_creation_time).timestamp()))
+             (os.path.getatime(timeline[0].input_file), parse_to_dtu(timeline.output_creation_time).timestamp()))
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -4159,8 +4359,9 @@ def copy_video(timeline):
 
     if not timeline.can_copy_video:
         if timeline.max_video_bitrate is not None and not timeline.output_container_supports_video_codec:
-            cprint(f'[violet]Keeping the encoded file, since {timeline[0].video_codec} video can\'t be copied into a '
-                f'{timeline.output_extension} file[/]')
+            cprint(f"[violet]Keeping the encoded file, since {timeline[0].video_codec} video can't be copied into a "
+                   f"{timeline.output_extension} file[/]")
+
         return True
 
     clip = timeline[0]
@@ -4169,7 +4370,7 @@ def copy_video(timeline):
     if clip.video_filters == [] and clip.audio_filters == [] and \
             os.path.splitext(clip.input_file)[1].lower() == os.path.splitext(timeline.output_file)[1].lower():
         cprint(f"[violet]Deleting the encoded file and copying the video (since there were no changes other than "
-            "re-encoding) to avoid quality loss")
+               "re-encoding) to avoid quality loss")
 
         os.remove(timeline.output_file)
 
@@ -4182,16 +4383,17 @@ def copy_video(timeline):
     copied_file = _temporary_files.create(encoded_file, directory=os.path.dirname(encoded_file))
 
     timeline._output_file = copied_file
+
     try:
         f_output = build_copy_command(timeline)
         command = compile_output_command(f_output, timeline, overwrite_output=True)
     finally:
         timeline._output_file = encoded_file
 
-    dprint_command('Copy command', command)
+    dprint_command("Copy command", command)
 
     if _debug:
-        dprint('<Skipping ffmpeg copy command>')
+        dprint("<Skipping ffmpeg copy command>")
         return False
 
     cprint(f"[violet]Re-running ffmpeg, copying the video stream to avoid quality loss")
@@ -4199,13 +4401,13 @@ def copy_video(timeline):
     try:
         run_ffmpeg(command, copied_file)
     except SystemExit:
-        cprint(f'[yellow1]WARNING[/]: Copying the video stream failed. Keeping the encoded file.')
+        cprint(f"[yellow1]WARNING[/]: Copying the video stream failed. Keeping the encoded file.")
         return True
 
     os.replace(copied_file, encoded_file)
 
     os.utime(encoded_file,
-        (os.path.getatime(timeline[0].input_file), parse_to_dtu(timeline.output_creation_time).timestamp()))
+             (os.path.getatime(timeline[0].input_file), parse_to_dtu(timeline.output_creation_time).timestamp()))
 
     return True
 
@@ -4221,7 +4423,7 @@ def adjust_video_orientation(timeline):
 
     clip_aspect_ratios = {}
 
-    clip_aspect_ratios = { '>1': 0, '<1': 0, '=1': 0 }
+    clip_aspect_ratios = {'>1': 0, '<1': 0, '=1': 0}
 
     for clip in timeline:
         if clip.filtered_dims is None:
@@ -4229,21 +4431,23 @@ def adjust_video_orientation(timeline):
 
         if clip.filtered_dims.aspect_ratio > 1:
             clip_aspect_ratios['>1'] += 1
+
         if clip.filtered_dims.aspect_ratio < 1:
             clip_aspect_ratios['<1'] += 1
+
         if clip.filtered_dims.aspect_ratio == 1:
             clip_aspect_ratios['=1'] += 1
 
     if timeline.dimensions_limit.width > timeline.dimensions_limit.height and clip_aspect_ratios['>1'] == 0 and \
             clip_aspect_ratios['<1'] > 0:
-        cprint(f'[yellow1]WARNING[/]: You specified a landscape width and height of {timeline.dimensions_limit}, '
-            'but none of the videos are landscape. Swapping the height and width.')
+        cprint(f"[yellow1]WARNING[/]: You specified a landscape width and height of {timeline.dimensions_limit}, "
+               "but none of the videos are landscape. Swapping the height and width.")
         timeline.dimensions_limit = timeline.dimensions_limit.swap()
 
     if timeline.dimensions_limit.width < timeline.dimensions_limit.height and clip_aspect_ratios['<1'] == 0 and \
             clip_aspect_ratios['>1'] > 0:
-        cprint(f'[yellow1]WARNING[/]: You specified a portrait width and height of {timeline.dimensions_limit}, '
-            'but none of the videos are portrait. Swapping the height and width.')
+        cprint(f"[yellow1]WARNING[/]: You specified a portrait width and height of {timeline.dimensions_limit}, "
+               "but none of the videos are portrait. Swapping the height and width.")
         timeline.dimensions_limit = timeline.dimensions_limit.swap()
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -4257,12 +4461,12 @@ def compute_reduced_clip_dimensions(timeline):
 
         old_dims = clip.filtered_dims
         new_dims = timeline.dimensions_limit.reduce(old_dims)
-        clip_dims += [ new_dims ]
+        clip_dims += [new_dims]
 
         if new_dims == old_dims:
-            dprint(f'- Clip {clip.index}: {old_dims} (no reduction needed)')
+            dprint(f"- Clip {clip.index}: {old_dims} (no reduction needed)")
         else:
-            dprint(f'- Clip {clip.index}: {old_dims} -> {new_dims} (aspect ratio {new_dims.aspect_ratio})')
+            dprint(f"- Clip {clip.index}: {old_dims} -> {new_dims} (aspect ratio {new_dims.aspect_ratio})")
 
     return clip_dims
 
@@ -4291,21 +4495,21 @@ def compute_output_clip_dimensions(timeline):
         clip.output_dims = new_dims
 
         if new_dims == old_dims:
-            dprint(f'- Clip {clip.index}: {old_dims} (no reduction needed)')
+            dprint(f"- Clip {clip.index}: {old_dims} (no reduction needed)")
         else:
-            dprint(f'- Clip {clip.index}: {old_dims} -> {new_dims} (aspect ratio {new_dims.aspect_ratio})')
+            dprint(f"- Clip {clip.index}: {old_dims} -> {new_dims} (aspect ratio {new_dims.aspect_ratio})")
 
 #-----------------------------------------------------------------------------------------------------------------------
 
 def compute_final_dimensions(timeline):
-    dprint('Simulating height and width restrictions')
+    dprint("Simulating height and width restrictions")
 
     clip_dims = compute_reduced_clip_dimensions(timeline)
 
-    max_width = max( [d.width for d in clip_dims] )
-    max_height = max( [d.height for d in clip_dims] )
+    max_width = max([d.width for d in clip_dims])
+    max_height = max([d.height for d in clip_dims])
 
-    dprint(f'Computed maximum output dimensions: {max_width}x{max_height}')
+    dprint(f"Computed maximum output dimensions: {max_width}x{max_height}")
 
     # Make sure they're even for the encoder without exceeding the requested
     # maximum dimensions.
@@ -4313,7 +4517,7 @@ def compute_final_dimensions(timeline):
     max_height -= max_height % 2
 
     timeline.output_dims = timeline.dimensions_limit.resolve(max_width, max_height)
-    dprint(f'Maximum output dimensions: {timeline.output_dims} (based on {timeline.dimensions_limit})')
+    dprint(f"Maximum output dimensions: {timeline.output_dims} (based on {timeline.dimensions_limit})")
 
     # Now set the output dimensions
     compute_output_clip_dimensions(timeline)
@@ -4335,8 +4539,8 @@ def check_external_programs():
     missing_programs = [program for program in required_programs if shutil.which(program) is None]
 
     if missing_programs:
-        eprint(f'[red]Error[/]: Required external program(s) not found on PATH: {", ".join(missing_programs)}. '
-            'Install FFmpeg and ensure both ffmpeg and ffprobe are available on PATH.')
+        eprint(f"[red]Error[/]: Required external program(s) not found on PATH: {', '.join(missing_programs)}. "
+               "Install FFmpeg and ensure both ffmpeg and ffprobe are available on PATH.")
         sys.exit(1)
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -4347,17 +4551,17 @@ def check_stabilization_support(timeline):
 
     try:
         result = subprocess.run([CONFIG.ffmpeg, '-hide_banner', '-filters'],
-            capture_output=True, text=True, check=True, timeout=10)
+                                capture_output=True, text=True, check=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as error:
-        eprint(f'[red]Error[/]: Cannot check FFmpeg stabilization support: {error}')
+        eprint(f"[red]Error[/]: Cannot check FFmpeg stabilization support: {error}")
         sys.exit(1)
 
     filters = {fields[1] for line in result.stdout.splitlines() if len(fields := line.split()) >= 2}
     missing_filters = [name for name in ('vidstabdetect', 'vidstabtransform') if name not in filters]
     if missing_filters:
-        eprint(f'[red]Error[/]: FFmpeg is missing stabilization filter(s): {", ".join(missing_filters)}. '
-            'Stabilization (-s/--stabilize or -t/--tripod) requires FFmpeg built with libvidstab. '
-            'On macOS, run "brew install ffmpeg-full" and put its bin directory first on PATH.')
+        eprint(f"[red]Error[/]: FFmpeg is missing stabilization filter(s): {', '.join(missing_filters)}. "
+               "Stabilization (-s/--stabilize or -t/--tripod) requires FFmpeg built with libvidstab. "
+               'On macOS, run "brew install ffmpeg-full" and put its bin directory first on PATH.')
         sys.exit(1)
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -4368,7 +4572,7 @@ def ffmpeg_version(ffmpeg_command):
     try:
         result = subprocess.run([ffmpeg_command, '-version'], capture_output=True, text=True, check=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as error:
-        sys.exit(f'Cannot query the FFmpeg version: {error}')
+        sys.exit(f"Cannot query the FFmpeg version: {error}")
 
     match = re.match(r'ffmpeg version (\S+)', result.stdout)
     return match.group(1) if match else ''
@@ -4389,10 +4593,10 @@ def check_aac_silence_hang(timeline):
 
     for index, clip in enumerate(timeline):
         if clip.audio_bitrate is None and any(later.audio_bitrate is not None for later in timeline[index + 1:]):
-            eprint(f'[red]Error[/]: {escape(os.path.basename(clip.input_file))} has no audio, and a later clip has '
-                'audio. FFmpeg 9.1\'s aac encoder can hang forever on silence followed by sound '
-                '(https://code.ffmpeg.org/FFmpeg/FFmpeg/issues/25580). Use another audio encoder, such as '
-                '--audio-encoder aac_at on a Mac, or another FFmpeg version.')
+            eprint(f"[red]Error[/]: {escape(os.path.basename(clip.input_file))} has no audio, and a later clip has "
+                   "audio. FFmpeg 9.1's aac encoder can hang forever on silence followed by sound "
+                   "(https://code.ffmpeg.org/FFmpeg/FFmpeg/issues/25580). Use another audio encoder, such as "
+                   "--audio-encoder aac_at on a Mac, or another FFmpeg version.")
             sys.exit(1)
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -4405,10 +4609,11 @@ def check_dynamic_range(timeline):
 
     for clip in visual_clips:
         if clip.lut is not None and clip.dynamic_range != clip.lut_input:
-            warn_once(f'[yellow1]WARNING[/]: {escape(os.path.basename(clip.input_file))} is '
-                f'{LUT_INPUTS[clip.dynamic_range]} video, but the LUT {escape(os.path.basename(clip.lut))} is for '
-                f'{LUT_INPUTS[clip.lut_input]} video (--lut-input {clip.lut_input}), so its colors will likely be '
-                f'wrong. If the LUT is made for this kind of video, use --lut-input {clip.dynamic_range}.')
+            warn_once(f"[yellow1]WARNING[/]: {escape(os.path.basename(clip.input_file))} is "
+                      f"{LUT_INPUTS[clip.dynamic_range]} video, but the LUT {escape(os.path.basename(clip.lut))} is "
+                      f"for {LUT_INPUTS[clip.lut_input]} video (--lut-input {clip.lut_input}), so its colors will "
+                      "likely be wrong. If the LUT is made for this kind of video, use --lut-input "
+                      f"{clip.dynamic_range}.")
 
     dynamic_ranges = {clip.dynamic_range for clip in visual_clips}
 
@@ -4417,13 +4622,13 @@ def check_dynamic_range(timeline):
 
     if len(dynamic_ranges) > 1:
         kinds = ' and '.join(sorted(LUT_INPUTS[dynamic_range] for dynamic_range in dynamic_ranges))
-        warn_once(f'[yellow1]WARNING[/]: Joining {kinds} clips. The output can be tagged as only one kind, so some '
-            'clips will have the wrong brightness and colors.')
+        warn_once(f"[yellow1]WARNING[/]: Joining {kinds} clips. The output can be tagged as only one kind, so some "
+                  "clips will have the wrong brightness and colors.")
 
     output_format = timeline.max_pixel_format
     if parse_pixel_format(output_format)['depth'] < 10:
-        warn_once(f'[yellow1]WARNING[/]: The output will be {output_format}, which has too few bits for HDR video, '
-            f'so it will show banding. Use a video_encoder that supports 10-bit video, such as libx265.')
+        warn_once(f"[yellow1]WARNING[/]: The output will be {output_format}, which has too few bits for HDR video, "
+                  f"so it will show banding. Use a video_encoder that supports 10-bit video, such as libx265.")
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -4448,11 +4653,12 @@ def main():
     prepare(timeline)
 
     if timeline.max_video_bitrate is None:
-        cprint(f'[violet]Audio will be {in_hms(timeline.output_duration)}')
+        cprint(f"[violet]Audio will be {in_hms(timeline.output_duration)}")
     else:
         if timeline.preview:
-            cprint(f'[violet]Previewing with {timeline.video_encoder.name}')
-        cprint(f'[violet]Video will be {timeline.output_dims}, {in_hms(timeline.output_duration)}')
+            cprint(f"[violet]Previewing with {timeline.video_encoder.name}")
+
+        cprint(f"[violet]Video will be {timeline.output_dims}, {in_hms(timeline.output_duration)}")
 
     encode_timeline(timeline)
 
@@ -4464,5 +4670,5 @@ def main():
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()
