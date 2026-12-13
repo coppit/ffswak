@@ -5,6 +5,11 @@ and ffswak uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- ffswak no longer needs the `ffmpeg-python` package. It includes its own copy, patched for the problems ffswak used
+  to work around.
+
 ### Fixed
 
 - With FFmpeg 9.1 and the `aac` audio encoder, joining a clip that has no audio with a later clip that has audio now
