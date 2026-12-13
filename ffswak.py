@@ -998,9 +998,10 @@ class TimeRange(NamedTuple):
 
   #---------------------------------------------------------------------------------------------------------------------
 
+  # An open end prints as "start-", the way it's written on the command line.
   def __str__(self) -> str:
-    assert self.end is not None
-    return f"{in_hms(self.start)}-{in_hms(self.end)}"
+    end = '' if self.end is None else in_hms(self.end)
+    return f"{in_hms(self.start)}-{end}"
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2037,8 +2038,12 @@ class Clip:
 
   def __str__(self) -> str:
     speedup_str = '' if self.speedup == 1 else f" {self.speedup}x"
-    assert self.end is not None
-    time_range = TimeRange(self.end, self.start) if self.reverse else TimeRange(self.start, self.end)
+
+    # Until the input's duration is known, a clip that runs to the end of its input has no end time.
+    if self.reverse and self.end is not None:
+      time_range = TimeRange(self.end, self.start)
+    else:
+      time_range = TimeRange(self.start, self.end)
 
     return f"Clip {self.index} ({Path(self.input_file).name} {time_range}{speedup_str})"
 
