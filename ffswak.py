@@ -370,89 +370,89 @@ class Config:
   # Settings that were renamed, by their old names. The old names still work, with a warning.
   RENAMED_SETTINGS = {'video_codec': 'video_encoder', 'crf': 'video_quality', 'audio_codec': 'audio_encoder'}
 
-  output_dir: str = field(default='.', metadata=dict(
-      doc='Output directory for generated filenames, used when -O is not given. "." is the current directory, and '
-          "other relative paths are relative to it."))
-  output_extension: str = field(default='mp4', metadata=dict(
-      doc="Output container for generated filenames, such as mp4, mov or mkv. Use -o to choose another container, "
-          "including an audio-only one."))
-  max_dimensions: str = field(default='1920x1080', metadata=dict(
-      doc="Default for -D, the maximum output dimensions."))
+  output_dir: str = field(default='.', metadata={
+      'doc': 'Output directory for generated filenames, used when -O is not given. "." is the current directory, and '
+             "other relative paths are relative to it."})
+  output_extension: str = field(default='mp4', metadata={
+      'doc': "Output container for generated filenames, such as mp4, mov or mkv. Use -o to choose another container, "
+             "including an audio-only one."})
+  max_dimensions: str = field(default='1920x1080', metadata={
+      'doc': "Default for -D, the maximum output dimensions."})
   # Each makes a preview at least 10x as fast as libx265 at crf 20 (preset medium) at 1080p. VideoToolbox at 960x540
   # was 16x as fast on an M1 Pro, with hardware decoding. libx265 ultrafast at 960x540 was only about 10x as fast,
   # before counting the cost of decoding, so software encodes drop to 640x360.
-  preview_hardware_dimensions: str = field(default='960x540', metadata=dict(
-      doc="Default for -D with --preview, when the preview uses a hardware encoder."))
-  preview_software_dimensions: str = field(default='640x360', metadata=dict(
-      doc="Default for -D with --preview, when the preview uses a software encoder, which is much slower."))
+  preview_hardware_dimensions: str = field(default='960x540', metadata={
+      'doc': "Default for -D with --preview, when the preview uses a hardware encoder."})
+  preview_software_dimensions: str = field(default='640x360', metadata={
+      'doc': "Default for -D with --preview, when the preview uses a software encoder, which is much slower."})
 
-  warning_threshold: float = field(default=10, metadata=dict(
-      doc="Warn if the encoded file is only this many percent smaller than the input, or less. (It always warns if "
-          "the encoded file is larger.)"))
-  copy_threshold: float = field(default=2, metadata=dict(
-      doc="Copy the input instead, if no transformations were requested and the encoded file is less than this "
-          "many percent smaller."))
+  warning_threshold: float = field(default=10, metadata={
+      'doc': "Warn if the encoded file is only this many percent smaller than the input, or less. (It always warns if "
+             "the encoded file is larger.)"})
+  copy_threshold: float = field(default=2, metadata={
+      'doc': "Copy the input instead, if no transformations were requested and the encoded file is less than this "
+             "many percent smaller."})
 
-  interlaced_frame_sample: int = field(default=360, metadata=dict(
-      doc="Frames to analyze for -I. Enough are needed for mpv's idet policy to make a meaningful decision."))
-  interlaced_min_determined_frames: int = field(default=200, metadata=dict(
-      doc="Analyzed frames that must be classified before -I decides whether a video is interlaced."))
+  interlaced_frame_sample: int = field(default=360, metadata={
+      'doc': "Frames to analyze for -I. Enough are needed for mpv's idet policy to make a meaningful decision."})
+  interlaced_min_determined_frames: int = field(default=200, metadata={
+      'doc': "Analyzed frames that must be classified before -I decides whether a video is interlaced."})
 
-  vidstab_mincontrast: float = field(default=.1, metadata=dict(
-      doc="Stabilization detection: minimum contrast. Details are at https://github.com/georgmartius/vid.stab"))
-  vidstab_shakiness: int = field(default=8, metadata=dict(
-      doc="Stabilization detection: shakiness, from 1 (little) to 10. The vid.stab default is 5."))
-  vidstab_smoothing: int = field(default=20, metadata=dict(
-      doc="Stabilization transformation: smoothing. Setting this too high sometimes crops the video more than one "
-          "would like."))
-  vidstab_zoom: float = field(default=20, metadata=dict(
-      doc="Stabilization transformation: zoom percentage."))
-  vidstab_zoom_option: int = field(default=2, metadata=dict(
-      doc="Stabilization transformation: optimal zoom. 0 is disabled, 1 lets strong movements lead to borders, 2 "
-          "means no borders."))
+  vidstab_mincontrast: float = field(default=.1, metadata={
+      'doc': "Stabilization detection: minimum contrast. Details are at https://github.com/georgmartius/vid.stab"})
+  vidstab_shakiness: int = field(default=8, metadata={
+      'doc': "Stabilization detection: shakiness, from 1 (little) to 10. The vid.stab default is 5."})
+  vidstab_smoothing: int = field(default=20, metadata={
+      'doc': "Stabilization transformation: smoothing. Setting this too high sometimes crops the video more than one "
+             "would like."})
+  vidstab_zoom: float = field(default=20, metadata={
+      'doc': "Stabilization transformation: zoom percentage."})
+  vidstab_zoom_option: int = field(default=2, metadata={
+      'doc': "Stabilization transformation: optimal zoom. 0 is disabled, 1 lets strong movements lead to borders, 2 "
+             "means no borders."})
 
-  lut_input: str = field(default='hlg', metadata=dict(
-      doc='Default for --lut-input, the kind of video that LUTs given with --lut are made for: "hlg" for the HDR '
-          'video that iPhones record by default, "pq" for HDR10 video, or "sdr" for standard (Rec.709) video. A '
-          ".cube file doesn't record this, so check the LUT's documentation. ffswak warns when a clip doesn't "
-          "match."))
+  lut_input: str = field(default='hlg', metadata={
+      'doc': 'Default for --lut-input, the kind of video that LUTs given with --lut are made for: "hlg" for the HDR '
+             'video that iPhones record by default, "pq" for HDR10 video, or "sdr" for standard (Rec.709) video. A '
+             ".cube file doesn't record this, so check the LUT's documentation. ffswak warns when a clip doesn't "
+             "match."})
 
-  video_encoder: str = field(default='libx265', metadata=dict(
-      doc="Default for --encoder, the video encoder, and video_quality, its quality setting. Each encoder has its "
-          "own quality scale, so to change them, uncomment one of the pairs below. These are common examples: "
-          'which encoders you can use depends on your FFmpeg build ("ffmpeg -encoders" lists them), and any of them '
-          "works here. Without video_quality, the examples use the value shown, which roughly matches libx265 at "
-          "20, and other encoders use their own default. Other encoders get video_quality as -crf, which most "
-          "software encoders, such as libx264 and libsvtav1, take. video_quality applies only to this encoder, so "
-          "--encoder with another one uses that one's default. ffswak stops with FFmpeg's error if the encoder "
-          "isn't available or rejects the quality. Sizes and speeds are from 1080p test clips in December 2026; "
-          "see https://github.com/coppit/ffswak/blob/main/docs/encode-speed-testing.md",
-      template_examples=lambda: Config.encoder_examples()))
-  video_quality: int | None = field(default=None, metadata=dict(
-      doc="Quality for video_encoder, in its own scale.", in_template=False))
-  video_encoder_device: str = field(default='', metadata=dict(
-      doc='The GPU for video_encoder, in its own form. "" leaves the choice to the encoder.', in_template=False))
-  audio_encoder: str = field(default='aac', metadata=dict(
-      doc="Default for --audio-encoder, the audio encoder for video containers and .m4a. The other audio-only "
-          "containers have their own encoders. These are common examples: which encoders you can use depends on "
-          'your FFmpeg build ("ffmpeg -encoders" lists them), and any of them works here if the container can hold '
-          "its audio. ffswak stops with FFmpeg's error if the encoder isn't available. audio_bitrate applies to "
-          "any lossy encoder.",
-      template_examples=lambda: Config.audio_encoder_examples()))
-  audio_bitrate: str = field(default='192k', metadata=dict(
-      doc="Audio bitrate for audio_encoder. Lossless encoders, such as alac, ignore it.", in_template=False))
+  video_encoder: str = field(default='libx265', metadata={
+      'doc': "Default for --encoder, the video encoder, and video_quality, its quality setting. Each encoder has its "
+             "own quality scale, so to change them, uncomment one of the pairs below. These are common examples: "
+             'which encoders you can use depends on your FFmpeg build ("ffmpeg -encoders" lists them), and any of them '
+             "works here. Without video_quality, the examples use the value shown, which roughly matches libx265 at "
+             "20, and other encoders use their own default. Other encoders get video_quality as -crf, which most "
+             "software encoders, such as libx264 and libsvtav1, take. video_quality applies only to this encoder, so "
+             "--encoder with another one uses that one's default. ffswak stops with FFmpeg's error if the encoder "
+             "isn't available or rejects the quality. Sizes and speeds are from 1080p test clips in December 2026; "
+             "see https://github.com/coppit/ffswak/blob/main/docs/encode-speed-testing.md",
+      'template_examples': lambda: Config.encoder_examples()})
+  video_quality: int | None = field(default=None, metadata={
+      'doc': "Quality for video_encoder, in its own scale.", 'in_template': False})
+  video_encoder_device: str = field(default='', metadata={
+      'doc': 'The GPU for video_encoder, in its own form. "" leaves the choice to the encoder.', 'in_template': False})
+  audio_encoder: str = field(default='aac', metadata={
+      'doc': "Default for --audio-encoder, the audio encoder for video containers and .m4a. The other audio-only "
+             "containers have their own encoders. These are common examples: which encoders you can use depends on "
+             'your FFmpeg build ("ffmpeg -encoders" lists them), and any of them works here if the container can hold '
+             "its audio. ffswak stops with FFmpeg's error if the encoder isn't available. audio_bitrate applies to "
+             "any lossy encoder.",
+      'template_examples': lambda: Config.audio_encoder_examples()})
+  audio_bitrate: str = field(default='192k', metadata={
+      'doc': "Audio bitrate for audio_encoder. Lossless encoders, such as alac, ignore it.", 'in_template': False})
 
   preserved_metadata_keys: list[str] = field(default_factory=lambda: [
       'title', 'artist', 'author', 'album', 'album_artist', 'genre', 'composer', 'copyright', 'description',
       'comment', 'make', 'model', 'location', 'location-eng', 'com.apple.quicktime.location.ISO6709',
-  ], metadata=dict(
-      doc="Global descriptive tags that can safely describe an edited output. A tag is copied only when every "
-          'non-blank source value agrees; missing values are treated as "don\'t care." Location is included for '
-          "personal-media use; remove the location keys if you share videos and don't want to disclose where "
-          "they were recorded."))
+  ], metadata={
+      'doc': "Global descriptive tags that can safely describe an edited output. A tag is copied only when every "
+             'non-blank source value agrees; missing values are treated as "don\'t care." Location is included for '
+             "personal-media use; remove the location keys if you share videos and don't want to disclose where "
+             "they were recorded."})
 
-  ffmpeg: str = field(default='ffmpeg', metadata=dict(
-      doc="The ffmpeg program to run, such as the full path to a particular build."))
+  ffmpeg: str = field(default='ffmpeg', metadata={
+      'doc': "The ffmpeg program to run, such as the full path to a particular build."})
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -1356,10 +1356,7 @@ class Timeline(list):
     if non_rotation_filters:
       return False
 
-    if not self.output_container_supports_video_codec:
-      return False
-
-    return True
+    return self.output_container_supports_video_codec
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -1730,14 +1727,13 @@ class Timeline(list):
     text += f"estimated_file_size: {self.estimated_file_size}\n"
     text += f"max_pixel_format: {self.max_pixel_format}\n"
     text += f"max_video_bitrate: {self.max_video_bitrate}\n"
-    text += f"max_avg_frame_rate: {repr(self.max_avg_frame_rate)}\n"
+    text += f"max_avg_frame_rate: {self.max_avg_frame_rate!r}\n"
     text += f"max_audio_bitrate: {self.max_audio_bitrate}\n"
     text += f"dimensions_limit: {self.dimensions_limit}\n"
     text += f"frame_rate_limit: {self.frame_rate_limit}\n"
     text += f"output_creation_time: {self.output_creation_time}\n"
 
-    if text.endswith('\n'):
-      text = text[:-1]
+    text = text.removesuffix('\n')
 
     return text
 
@@ -2459,10 +2455,7 @@ def is_time_range(arg_value):
   if start_string != '' and not is_time_string(start_string):
     return False
 
-  if end_string != '' and not is_time_string(end_string):
-    return False
-
-  return True
+  return end_string == '' or is_time_string(end_string)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3014,11 +3007,14 @@ def compute_rotation(clip):
   # Clockwise 90 degrees
   if clip.rotate == 0:
     return []
-  elif clip.rotate == 90:
+
+  if clip.rotate == 90:
     return [Filter('transpose', [], {'dir': 'clock'})]
-  elif clip.rotate == 270:
+
+  if clip.rotate == 270:
     return [Filter('transpose', [], {'dir': 'cclock'})]
-  elif clip.rotate == 180:
+
+  if clip.rotate == 180:
     return [Filter('transpose', [], {'dir': 'cclock'}), Filter('transpose', [], {'dir': 'cclock'})]
 
   # Here we go. Thanks to ChatGPT for helping me finish the initial derivation.
@@ -3150,15 +3146,15 @@ def compute_stabilize(clip, kind, skip_stabilization):
     stabilization_options['result'] = clip.transforms_file
 
     return [Filter('vidstabdetect', [], stabilization_options)]
+
+  stabilization_options['input'] = clip.transforms_file
+
+  if clip.tripod is not None:
+    stabilization_options['tripod'] = True
   else:
-    stabilization_options['input'] = clip.transforms_file
+    stabilization_options['smoothing'] = clip.smoothing
 
-    if clip.tripod is not None:
-      stabilization_options['tripod'] = True
-    else:
-      stabilization_options['smoothing'] = clip.smoothing
-
-    return [Filter('vidstabtransform', [], stabilization_options)]
+  return [Filter('vidstabtransform', [], stabilization_options)]
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3364,13 +3360,14 @@ class TemporaryFiles:
     root, input_extension = os.path.splitext(basename)
     suffix = extension if extension is not None else input_extension
 
-    temporary_file = tempfile.NamedTemporaryFile(mode='w+', prefix=f"{root}-", suffix=suffix, delete=False,
-                                                 dir=directory)
-    temporary_file.close()
-    self.paths.append(temporary_file.name)
-    os.remove(temporary_file.name)
+    with tempfile.NamedTemporaryFile(mode='w+', prefix=f"{root}-", suffix=suffix, delete=False,
+                                     dir=directory) as temporary_file:
+      path = temporary_file.name
 
-    return temporary_file.name
+    self.paths.append(path)
+    os.remove(path)
+
+    return path
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -3404,7 +3401,7 @@ def build_prep_command(timeline, skip_stabilization=False):
   for clip in timeline:
     f_input = ffmpeg.input(unique_input_file(clip.input_file))
 
-    if clip.video_filters != []:
+    if clip.video_filters:
       f_video = f_input.video
 
       for v_filter in clip.video_filters:
@@ -3454,7 +3451,7 @@ def build_video_encode_command(timeline):
 
     dprint(f"- Building video pipeline for clip {clip.index}")
 
-    if clip.video_filters == [] or clip.video_filters[0].name != 'color':
+    if not clip.video_filters or clip.video_filters[0].name != 'color':
       dprint(f"  - Video: Using input file {clip.input_file}", paths=[clip.input_file])
 
       f_video = f_input.video
@@ -3510,7 +3507,7 @@ def build_audio_encode_command(timeline):
     if timeline.max_audio_bitrate is None:
       continue
 
-    if clip.audio_filters == [] or clip.audio_filters[0].name != 'anullsrc':
+    if not clip.audio_filters or clip.audio_filters[0].name != 'anullsrc':
       dprint(f"  - Audio: Using input file {clip.input_file}", paths=[clip.input_file])
 
       f_audio = f_input[f"a:{clip.audio_stream_index}"]
@@ -3566,7 +3563,7 @@ def parse_to_dtu(iso8601_time):
 
     try:
       dt_naive = datetime.datetime.strptime(dt_str_no_z, '%Y-%m-%dT%H:%M:%S.%f')
-      return dt_naive.replace(tzinfo=datetime.timezone.utc)
+      return dt_naive.replace(tzinfo=datetime.UTC)
     except ValueError as e:
       raise ValueError(f"Could not parse time string '{iso8601_time}'. Original error: {e}")
 
@@ -3584,7 +3581,7 @@ def adjust_iso8601_time(iso8601_time, offset):
 def file_creation_time_iso8601(filepath, offset=0):
   timestamp_seconds = os.stat(filepath).st_ctime
 
-  utc_dt = datetime.datetime.fromtimestamp(timestamp_seconds, tz=datetime.timezone.utc)
+  utc_dt = datetime.datetime.fromtimestamp(timestamp_seconds, tz=datetime.UTC)
 
   return adjust_iso8601_time(utc_dt.strftime('%Y-%m-%dT%H:%M:%S.%fZ'), offset)
 
@@ -3815,7 +3812,7 @@ class SourcePacketTally:
   def consume(self, index, line):
     try:
       if line.startswith('#tb '):
-        stream, timebase = line[4:].split(':', 1)
+        stream, timebase = line.removeprefix('#tb ').split(':', 1)
         self.timebases[index, int(stream)] = FractionBase(timebase.strip())
       elif line and not line.startswith('#'):
         stream, _, pts, duration, size, *_ = line.split(',')
@@ -3950,7 +3947,7 @@ def run_ffmpeg(command, output_file, progress=None, progress_callback=None, pack
     # Keep polling until each pipe reaches EOF. Clearing the pipe list merely because ffmpeg has exited can lose
     # diagnostic output that the kernel has not reported as readable yet.
     while pipes:
-      ready_to_read, _, _ = select.select(list(pipes.keys()), [], [], 0.1)
+      ready_to_read, _, _ = select.select(list(pipes), [], [], 0.1)
 
       for fd in ready_to_read:
         # ffmpeg diagnostic text is normally UTF-8, but a malformed filename or third-party codec can emit
@@ -4011,8 +4008,7 @@ def print_ffmpeg_failure(command, output_buffer):
   cprint("[red]Full log:[/]")
 
   for line, stream_type in output_buffer:
-    if line.endswith('\n'):
-      line = line[:-1]
+    line = line.removesuffix('\n')
 
     rline = CONSOLE.render_str(line, markup=False, highlight=False)
 
@@ -4033,8 +4029,8 @@ class TimeDescription(ProgressColumn):
   def render(self, task: 'Progress') -> Text:
     if task.finished:
       return Text('elapsed', style='progress.elapsed')
-    else:
-      return Text('remaining', style='progress.remaining')
+
+    return Text('remaining', style='progress.remaining')
 
 #-----------------------------------------------------------------------------------------------------------------------
 
