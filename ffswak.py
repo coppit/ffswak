@@ -14,21 +14,23 @@ if sys.version_info < (MIN_PYTHON_MAJOR, MIN_PYTHON_MINOR):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-import argparse, atexit, copy, datetime, ffmpeg, humanize, json, math, os, psutil, random
-import re, select, shlex, shutil, signal, stat, subprocess, tempfile, textwrap, threading, time, tomllib
-from importlib.metadata import PackageNotFoundError, version
-
+import argparse, atexit, copy, datetime, json, math, os, random, re, select, shlex, shutil, signal, subprocess
+import tempfile, textwrap, threading, time, tomllib
+from dataclasses import dataclass, field, fields
 from enum import Enum
 from fractions import Fraction as FractionBase
-from functools import cached_property, lru_cache
+from functools import cache, cached_property, lru_cache
+from importlib.metadata import PackageNotFoundError, version
 from pprint import pformat
+from typing import NamedTuple
+
+import ffmpeg, humanize, psutil
 from rich.console import Console
+from rich.highlighter import ReprHighlighter
 from rich.markup import escape
 from rich.progress import Progress, ProgressColumn, BarColumn, TextColumn, TimeRemainingColumn
 from rich.text import Text
 from rich.traceback import install as install_pretty_exceptions
-from dataclasses import dataclass, field, fields
-from typing import NamedTuple
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -578,8 +580,7 @@ class Config:
 
         if not valid:
             description = {int: 'a whole number', int | None: 'a whole number', float: 'a number',
-                           str: 'a quoted string'}.get(expected,
-                                                       'a list of quoted strings')
+                           str: 'a quoted string'}.get(expected, 'a list of quoted strings')
             raise ConfigError(f"{config_field.name} in {path} must be {description}, not {value!r}")
 
         return value
@@ -822,8 +823,9 @@ class DimensionLimit:
     #-------------------------------------------------------------------------------------------------------------------
 
     def __post_init__(self):
-        type, width, height = self.type, self.width, self.height
-        if not isinstance(type, DimensionLimitType):
+        limit_type, width, height = self.type, self.width, self.height
+
+        if not isinstance(limit_type, DimensionLimitType):
             raise TypeError("Dimension limit type must be a DimensionLimitType.")
 
         if not isinstance(width, (int, float)) or not isinstance(height, (int, float)):
@@ -832,10 +834,10 @@ class DimensionLimit:
         if not math.isfinite(width) or not math.isfinite(height) or width <= 0 or height <= 0:
             raise ValueError("Dimension limit values must be finite and positive.")
 
-        if type == DimensionLimitType.PIXELS and (not isinstance(width, int) or not isinstance(height, int)):
+        if limit_type == DimensionLimitType.PIXELS and (not isinstance(width, int) or not isinstance(height, int)):
             raise TypeError("Pixel dimension limits must be integers.")
 
-        if type == DimensionLimitType.RELATIVE and not (width <= 1 and height <= 1):
+        if limit_type == DimensionLimitType.RELATIVE and not (width <= 1 and height <= 1):
             raise ValueError("Relative dimension limits must not exceed 1.")
 
     #-------------------------------------------------------------------------------------------------------------------
@@ -939,9 +941,11 @@ class Crop:
         assert(self.x in ('l', 'c', 'r') or isinstance(self.x, float) and 0 <= self.x <= 1)
         assert(self.y in ('t', 'm', 'b') or isinstance(self.y, float) and 0 <= self.y <= 1)
 
-        if self.type == CropType.FRACTION: assert(0 < self.width <= 1 and 0 < self.height <= 1)
+        if self.type == CropType.FRACTION:
+            assert(0 < self.width <= 1 and 0 < self.height <= 1)
 
-        if self.type == CropType.PIXELS: assert(self.width == int(self.width) and self.height == int(self.height))
+        if self.type == CropType.PIXELS:
+            assert(self.width == int(self.width) and self.height == int(self.height))
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -961,7 +965,7 @@ class Crop:
         elif self.type == CropType.PIXELS:
             sep = 'x'
         else:
-            assert(False)
+            raise AssertionError(f"Unknown crop type {self.type}")
 
         return f"[{self.type.value} {self.width}{sep}{self.height} {self.x}{self.y}]"
 
@@ -1019,9 +1023,6 @@ enable_pretty_exceptions()
 
 # Monkey patch Rich's generic repr highlighter. Its hex rule mistakes the "0x1080" in 1920x1080 for a number, and its
 # IPv6 and number rules split a timestamp such as 0:03.3 into separate tokens.
-
-from rich.highlighter import ReprHighlighter
-
 TIME_RANGE_HIGHLIGHTER_GUARD = r'(?:\d{1,2}:)?\d{1,2}:\d{2}(?:\.\d+)?\b'
 
 for i, regex in enumerate(ReprHighlighter.highlights):
@@ -1051,7 +1052,7 @@ def eprint(*args, **kwargs):
 #-----------------------------------------------------------------------------------------------------------------------
 
 # Print each distinct warning only once, however many times the code that detects it runs.
-@lru_cache(maxsize=None)
+@cache
 def warn_once(message):
     cprint(message)
 
@@ -1162,6 +1163,17 @@ class Timeline(list):
         old_time_ranges = [TimeRange(f.start, f.end) for f in self]
         old_clips = [copy.copy(clip) for clip in self]
 
+        self._pad_clips_for_transitions()
+        self._smooth_adjacent_ranges(old_time_ranges, old_clips)
+        self._shorten_long_transitions()
+        self._report_adjustments(old_time_ranges)
+
+        self.clips_adjusted = True
+
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # Extend each clip and the one before it to make room for the transition between them.
+    def _pad_clips_for_transitions(self):
         dprint("Padding clip start and end times for transitions")
 
         for clip in self:
@@ -1173,8 +1185,6 @@ class Timeline(list):
 
             dprint(f"- Before: {prev_clip} --> {clip.transition_duration} s transition --> {clip}",
                    paths=[os.path.basename(prev_clip.input_file), os.path.basename(clip.input_file)])
-
-#            dprint(f'  - Adjusting end of clip {clip.index-1} and start of clip {clip.index} for transition {clip.index}')
 
             # Extend the playback end of the previous clip. For a reversed clip,
             # playback reaches its source start last.
@@ -1230,9 +1240,12 @@ class Timeline(list):
             dprint(f"- After: {prev_clip} --> {clip.transition_duration} s transition --> {clip}",
                    paths=[os.path.basename(prev_clip.input_file), os.path.basename(clip.input_file)])
 
-        # Smooth adjacent ranges from the same source. When two clips are right next to each other, the first clip's
-        # transition can include part of the next clip, and vice versa. This creates a very odd effect. In this case,
-        # shrink the transition between the two clips.
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # Smooth adjacent ranges from the same source. When two clips are right next to each other, the first clip's
+    # transition can include part of the next clip, and vice versa. This creates a very odd effect. In this case,
+    # shrink the transition between the two clips.
+    def _smooth_adjacent_ranges(self, old_time_ranges, old_clips):
         for prev_clip, clip in zip(self, self[1:]):
             previous_range = old_time_ranges[prev_clip.index]
             current_range = old_time_ranges[clip.index]
@@ -1249,8 +1262,9 @@ class Timeline(list):
 
             # Align source times at the transition midpoint: each clip travels half the transition duration at its own
             # speed. Different speeds cannot align throughout the fade, but can meet at its center.  Both quantities are
-            # source seconds. Never remove requested content: only retract padding introduced above. With a zero
-            # transition both padding budgets are zero, so this same arithmetic leaves ranges intact.
+            # source seconds. Never remove requested content: only retract the padding that
+            # _pad_clips_for_transitions() added. With a zero transition both padding budgets are zero, so this same
+            # arithmetic leaves ranges intact.
             overlap = clip.end - prev_clip.start if clip.reverse else prev_clip.end - clip.start
             combined_speed = prev_clip.speedup + clip.speedup
             desired_overlap = clip.transition_duration * combined_speed / 2
@@ -1269,7 +1283,7 @@ class Timeline(list):
             if adjustment > 0:
                 cprint(f"[yellow1]WARNING[/]: {old_clips[prev_clip.index]} is very close to "
                        f"{old_clips[clip.index]}. Consider merging them.")
-                dprint(f"- Smoothing the transition")
+                dprint("- Smoothing the transition")
                 dprint(f"  - Before: {prev_clip} --> {clip.transition_duration} s transition --> {clip}",
                        paths=[os.path.basename(prev_clip.input_file), os.path.basename(clip.input_file)])
 
@@ -1287,8 +1301,11 @@ class Timeline(list):
                 dprint(f"  - After: {prev_clip} --> {clip.transition_duration} s transition --> {clip}",
                        paths=[os.path.basename(prev_clip.input_file), os.path.basename(clip.input_file)])
 
-        # xfade and acrossfade cannot run longer than either input. Padding above can often make room for the requested
-        # transition, but clips at file boundaries can still be shorter than it.
+    #-------------------------------------------------------------------------------------------------------------------
+
+    # xfade and acrossfade cannot run longer than either input. Padding can often make room for the requested
+    # transition, but clips at file boundaries can still be shorter than it.
+    def _shorten_long_transitions(self):
         for prev_clip, clip in zip(self, self[1:]):
             maximum_transition_duration = min(prev_clip.output_duration, clip.output_duration)
             if clip.transition_duration > maximum_transition_duration:
@@ -1297,7 +1314,9 @@ class Timeline(list):
                        "because one of the clips is too short.")
                 clip.transition_duration = maximum_transition_duration
 
-        # Report the adjustments
+    #-------------------------------------------------------------------------------------------------------------------
+
+    def _report_adjustments(self, old_time_ranges):
         for clip in self:
             new_time_range = TimeRange(clip.start, clip.end)
             old_time_range = old_time_ranges[clip.index]
@@ -1318,8 +1337,6 @@ class Timeline(list):
 
             dprint(f"- Adjusted time for clip {clip.index} from {old_time_range} to {new_time_range} based on "
                    f"{speedup_str}{transition_durations_str}")
-
-        self.clips_adjusted = True
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -1726,23 +1743,23 @@ class Timeline(list):
     #-------------------------------------------------------------------------------------------------------------------
 
     def __str__(self):
-        str = ''
+        text = ''
 
-        str += f"output_file: {self.output_file}\n"
-        str += f"output_duration: {self.output_duration}\n"
-        str += f"estimated_file_size: {self.estimated_file_size}\n"
-        str += f"max_pixel_format: {self.max_pixel_format}\n"
-        str += f"max_video_bitrate: {self.max_video_bitrate}\n"
-        str += f"max_avg_frame_rate: {repr(self.max_avg_frame_rate)}\n"
-        str += f"max_audio_bitrate: {self.max_audio_bitrate}\n"
-        str += f"dimensions_limit: {self.dimensions_limit}\n"
-        str += f"frame_rate_limit: {self.frame_rate_limit}\n"
-        str += f"output_creation_time: {self.output_creation_time}\n"
+        text += f"output_file: {self.output_file}\n"
+        text += f"output_duration: {self.output_duration}\n"
+        text += f"estimated_file_size: {self.estimated_file_size}\n"
+        text += f"max_pixel_format: {self.max_pixel_format}\n"
+        text += f"max_video_bitrate: {self.max_video_bitrate}\n"
+        text += f"max_avg_frame_rate: {repr(self.max_avg_frame_rate)}\n"
+        text += f"max_audio_bitrate: {self.max_audio_bitrate}\n"
+        text += f"dimensions_limit: {self.dimensions_limit}\n"
+        text += f"frame_rate_limit: {self.frame_rate_limit}\n"
+        text += f"output_creation_time: {self.output_creation_time}\n"
 
-        if str.endswith('\n'):
-            str = str[:-1]
+        if text.endswith('\n'):
+            text = text[:-1]
 
-        return str
+        return text
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -1947,7 +1964,7 @@ class Clip:
             raise argparse.ArgumentTypeError(f"End time {self.end} cannot be after the video length "
                                              f'{self.input_duration} for input "{self.input_file}".')
         elif self.start >= self.end:
-            raise argparse.ArgumentTypeError(f"Start time must be before end time.")
+            raise argparse.ArgumentTypeError("Start time must be before end time.")
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -1972,7 +1989,7 @@ class Clip:
             raise argparse.ArgumentTypeError("Cannot stabilize when the output file is audio-only.")
 
         if self.video_bitrate is None:
-            raise argparse.ArgumentTypeError(f"Cannot stabilize a movie with no video stream.")
+            raise argparse.ArgumentTypeError("Cannot stabilize a movie with no video stream.")
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -1987,7 +2004,7 @@ class Clip:
             return
 
         # Phones should not have a rotation that is not a multiple of 90 degrees
-        assert(False)
+        raise AssertionError(f"Rotation {self.presentation_rotation} is not a multiple of 90 degrees")
 
     #-------------------------------------------------------------------------------------------------------------------
 
@@ -2416,8 +2433,6 @@ def crop_size_type(arg_value):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def crop_location_type(arg_value):
-    symbolic_positions = ['lt', 'ct', 'rt', 'lm', 'cm', 'rm', 'lb', 'cb', 'rb']
-
     try:
         if ',' in arg_value:
             x, y = map(float, arg_value.split(','))
@@ -2461,9 +2476,11 @@ def is_time_range(arg_value):
 
     start_string, end_string = parts
 
-    if start_string != '' and not is_time_string(start_string): return False
+    if start_string != '' and not is_time_string(start_string):
+        return False
 
-    if end_string != '' and not is_time_string(end_string): return False
+    if end_string != '' and not is_time_string(end_string):
+        return False
 
     return True
 
@@ -2829,10 +2846,10 @@ def parse_arguments():
     # To force debug output to go before the "Timeline information" line below
     timeline.output_duration
 
-    dprint(f"Timeline information:")
+    dprint("Timeline information:")
     dprint(str(timeline), prefix='- ', paths=[timeline.output_file])
 
-    dprint(f"Timeline clips:")
+    dprint("Timeline clips:")
     dprint(pformat([vars(f) for f in timeline], width=CONSOLE.width))
 
     return timeline
@@ -3003,7 +3020,6 @@ def compute_audio_speedup(clip):
 
     if speedup != 1.0:
         filters += [Filter('atempo', [speedup], {})]
-        speedup = 1.0
 
     return filters
 
@@ -3070,9 +3086,9 @@ def compute_crop(crop):
     if crop.x == 'l':
         x_pos = '0'
     elif crop.x == 'c':
-        x_pos = f"(iw-ow)/2"
+        x_pos = '(iw-ow)/2'
     elif crop.x == 'r':
-        x_pos = f"iw-ow"
+        x_pos = 'iw-ow'
     else:
         # it's a fractional offset
         x_pos = f"(iw-ow)*{crop.x}"
@@ -3080,9 +3096,9 @@ def compute_crop(crop):
     if crop.y == 't':
         y_pos = '0'
     elif crop.y == 'm':
-        y_pos = f"(ih-oh)/2"
+        y_pos = '(ih-oh)/2'
     elif crop.y == 'b':
-        y_pos = f"ih-oh"
+        y_pos = 'ih-oh'
     else:
         # it's a fractional offset
         y_pos = f"(ih-oh)*{crop.y}"
@@ -3100,7 +3116,7 @@ def compute_crop(crop):
         width = f"trunc({crop.width}*iw/2)*2"
         height = f"trunc({crop.height}*ih/2)*2"
     else:
-        assert(False)
+        raise AssertionError(f"Unknown crop type {crop.type}")
 
     return [Filter('crop', [], {'w': width, 'h': height, 'x': x_pos, 'y': y_pos})]
 
@@ -3277,6 +3293,7 @@ def build_audio_stream_filters(timeline, clip, kind):
     clip.audio_filters += compute_reverse(clip.reverse, 'audio')
     clip.audio_filters += compute_audio_speedup(clip)
     clip.audio_filters += compute_volume(clip)
+
 #-----------------------------------------------------------------------------------------------------------------------
 
 def blank_audio(clip):
@@ -3426,11 +3443,9 @@ def build_prep_command(timeline, skip_stabilization=False):
 
 @lru_cache
 def make_blank_1s_video(color=None, size=None, duration=1, rate=None):
-    # Force it to be 1s, for speed and disk space
-    duration = 1
-
     blank_video_file = _temporary_files.create('blank.mp4', extension='.mp4')
 
+    # Ignore the requested duration and make it 1s, for speed and disk space
     command = [CONFIG.ffmpeg, '-f', 'lavfi', '-i', f"color=color={color}:size={size}:duration=1:rate={rate}",
                blank_video_file]
 
@@ -3468,7 +3483,7 @@ def build_video_encode_command(timeline):
             f_video = f_input.video
             video_filters = clip.video_filters
         else:
-            dprint(f"  - Video: Creating blank video file")
+            dprint("  - Video: Creating blank video file")
 
             # Convert the "color" input source in a real file because ffmpeg-python doesn't know how to do it in the
             # filtergraph
@@ -3524,7 +3539,7 @@ def build_audio_encode_command(timeline):
             f_audio = f_input[f"a:{clip.audio_stream_index}"]
             audio_filters = clip.audio_filters
         else:
-            dprint(f"  - Audio: Generating silence from a lavfi input")
+            dprint("  - Audio: Generating silence from a lavfi input")
 
             # Use anullsrc as a lavfi input (-f lavfi -i anullsrc=...), rather than
             # constructing a source node inside ffmpeg-python's filtergraph. This
@@ -3609,8 +3624,6 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
 
     if f_previous_video is not None:
         if copy_video and timeline.can_copy_video:
-            clip = timeline[0]
-
             named_params['vcodec'] = 'copy'
             named_params['strict'] = 'unofficial'
         else:
@@ -3932,7 +3945,7 @@ def run_ffmpeg(command, output_file, progress=None, progress_callback=None, pack
 
         cleanup_output_file(output_file)
 
-        exit(1)
+        sys.exit(1)
 
     original_sigint_handler = signal.getsignal(signal.SIGINT)
     signal.signal(signal.SIGINT, sigint_handler)
@@ -4001,23 +4014,7 @@ def run_ffmpeg(command, output_file, progress=None, progress_callback=None, pack
                 progress.live.stop()
 
             cleanup_output_file(output_file)
-
-            cprint(f"[red]ffmpeg failed.[/] Command was:")
-            print_command(None, command)
-
-            cprint(f"[red]Full log:[/]")
-
-            for line, stream_type in full_output_buffer:
-                if line.endswith('\n'):
-                    line = line[:-1]
-
-                rline = CONSOLE.render_str(line, markup=False, highlight=False)
-
-                if stream_type == 'stdout':
-                    cprint(rline)
-                else:
-                    eprint(rline, style='yellow')
-
+            print_ffmpeg_failure(command, full_output_buffer)
             sys.exit(return_code)
 
         return [f[0] for f in full_output_buffer if f[1] == 'stdout'], \
@@ -4026,6 +4023,26 @@ def run_ffmpeg(command, output_file, progress=None, progress_callback=None, pack
         signal.signal(signal.SIGINT, original_sigint_handler)
         process.stdout.close()
         process.stderr.close()
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Show the failed command and its full output, given as (line, 'stdout' or 'stderr') pairs.
+def print_ffmpeg_failure(command, output_buffer):
+    cprint("[red]ffmpeg failed.[/] Command was:")
+    print_command(None, command)
+
+    cprint("[red]Full log:[/]")
+
+    for line, stream_type in output_buffer:
+        if line.endswith('\n'):
+            line = line[:-1]
+
+        rline = CONSOLE.render_str(line, markup=False, highlight=False)
+
+        if stream_type == 'stdout':
+            cprint(rline)
+        else:
+            eprint(rline, style='yellow')
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -4207,9 +4224,6 @@ class EstimatedSizeColumn(ProgressColumn):
 
 def run_ffmpeg_with_progress(command, description, output_file, target_seconds, show_time, packet_tally=None,
                              size_estimator=None):
-    # Capture all output in a single buffer
-    full_output_buffer = []
-
     columns = [TextColumn('[progress.description]{task.description}')] + \
         ([TimeColumn()] if show_time else []) + \
         [
@@ -4281,7 +4295,7 @@ def prepare(timeline):
 
     # In debug mode, run without stabilization, since it's so slow
     if _debug and longest_duration_stabilization > 0:
-        dprint(f"<Skipping long-running stabilization analysis for debug mode.>")
+        dprint("<Skipping long-running stabilization analysis for debug mode.>")
         f_outputs = build_prep_command(timeline, skip_stabilization=True)
         command = ffmpeg.compile(f_outputs)
 
@@ -4369,7 +4383,7 @@ def copy_video(timeline):
     # Literally copy the file if there are no changes.
     if clip.video_filters == [] and clip.audio_filters == [] and \
             os.path.splitext(clip.input_file)[1].lower() == os.path.splitext(timeline.output_file)[1].lower():
-        cprint(f"[violet]Deleting the encoded file and copying the video (since there were no changes other than "
+        cprint("[violet]Deleting the encoded file and copying the video (since there were no changes other than "
                "re-encoding) to avoid quality loss")
 
         os.remove(timeline.output_file)
@@ -4396,12 +4410,12 @@ def copy_video(timeline):
         dprint("<Skipping ffmpeg copy command>")
         return False
 
-    cprint(f"[violet]Re-running ffmpeg, copying the video stream to avoid quality loss")
+    cprint("[violet]Re-running ffmpeg, copying the video stream to avoid quality loss")
 
     try:
         run_ffmpeg(command, copied_file)
     except SystemExit:
-        cprint(f"[yellow1]WARNING[/]: Copying the video stream failed. Keeping the encoded file.")
+        cprint("[yellow1]WARNING[/]: Copying the video stream failed. Keeping the encoded file.")
         return True
 
     os.replace(copied_file, encoded_file)
@@ -4420,8 +4434,6 @@ def adjust_video_orientation(timeline):
     # match the inputs.
     if not timeline.dimensions_limit.is_orientation_hint:
         return
-
-    clip_aspect_ratios = {}
 
     clip_aspect_ratios = {'>1': 0, '<1': 0, '=1': 0}
 
