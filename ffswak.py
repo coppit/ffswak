@@ -3611,6 +3611,18 @@ def parse_to_dtu(iso8601_time: datetime.datetime | str) -> datetime.datetime:
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+# Give the output the source's access time, and the modification time of the moment it was recorded. Without a
+# plausible creation time, the modification time stays when the output was written.
+def set_output_file_times(output_file: str, timeline: Timeline) -> None:
+  creation_time = timeline.output_creation_time
+
+  if creation_time is None:
+    return
+
+  os.utime(output_file, (Path(timeline[0].input_file).stat().st_atime, parse_to_dtu(creation_time).timestamp()))
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 def adjust_iso8601_time(iso8601_time: datetime.datetime | str, offset: float) -> str:
   dt_new = parse_to_dtu(iso8601_time) + datetime.timedelta(seconds=offset)
 
@@ -4399,10 +4411,7 @@ def encode_timeline(timeline: Timeline) -> None:
   finally:
     tally.close()
 
-  # Raises ValueError when no creation time is known.
-  os.utime(timeline.output_file,
-           (Path(timeline[0].input_file).stat().st_atime,
-            parse_to_dtu(timeline.output_creation_time).timestamp()))  # type: ignore[arg-type]
+  set_output_file_times(timeline.output_file, timeline)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -4459,10 +4468,7 @@ def copy_video(timeline: Timeline) -> bool:
 
   Path(copied_file).replace(encoded_file)
 
-  # Raises ValueError when no creation time is known.
-  os.utime(encoded_file,
-           (Path(timeline[0].input_file).stat().st_atime,
-            parse_to_dtu(timeline.output_creation_time).timestamp()))  # type: ignore[arg-type]
+  set_output_file_times(encoded_file, timeline)
 
   return True
 
