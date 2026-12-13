@@ -3567,12 +3567,8 @@ def parse_to_dtu(iso8601_time):
     if not iso8601_time.endswith('Z'):
       raise ValueError(f"Input time string must end with 'Z': {iso8601_time}")
 
-    # Remove the 'Z' to allow strptime to parse the date/time components
-    dt_str_no_z = iso8601_time.rstrip('Z')
-
     try:
-      dt_naive = datetime.datetime.strptime(dt_str_no_z, '%Y-%m-%dT%H:%M:%S.%f')
-      return dt_naive.replace(tzinfo=datetime.UTC)
+      return datetime.datetime.fromisoformat(iso8601_time)
     except ValueError as e:
       raise ValueError(f"Could not parse time string '{iso8601_time}'. Original error: {e}")
 

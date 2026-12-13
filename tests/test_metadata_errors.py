@@ -178,7 +178,7 @@ def test_output_metadata_keeps_agreed_values_and_uses_each_clip_start_for_creati
           'creation_time': '2024-01-02T03:04:05.000000Z', 'title': 'Shared title',
           'location': '+40.0-074.0/', 'comment': 'First'}),
       SimpleNamespace(input_file='second.mov', start=20, source_metadata={
-          'creation_time': '2023-01-02T03:04:05.000000Z', 'title': 'Shared title',
+          'creation_time': '2023-01-02T03:04:05Z', 'title': 'Shared title',
           'location': '+40.0-074.0/', 'comment': 'Second'}),
   ])
   messages = []
