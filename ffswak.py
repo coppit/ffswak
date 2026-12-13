@@ -270,7 +270,7 @@ class VideoEncoder:
 
     # Hardware encoders were calibrated with the profile set explicitly. libx265 picks main10 by itself.
     # libx264 calls its 10-bit profile high10, and picks it by itself too.
-    if self.is_hardware and self.name in VIDEO_ENCODERS and parse_pixel_format(pixel_format)['depth'] == 10:
+    if self.is_hardware and self.name in VIDEO_ENCODERS and parse_pixel_format(pixel_format).depth == 10:
       options['profile:v'] = 'main10'
 
     # The encoder reads frames the filters upload to the device, so it takes no software pixel format.
@@ -1488,13 +1488,13 @@ class Timeline(list):
 
     # If every input has the same canonical format, preserve it exactly. This includes harmless layout
     # canonicalizations such as NV12 -> yuv420p and RGB24 -> gbrp; neither changes chroma sampling or bit depth.
-    output_formats = {p['output_format'] for p in parsed}
+    output_formats = {p.output_format for p in parsed}
     if len(output_formats) == 1:
       output_format = output_formats.pop()
     else:
       # Use the richest common representation when all inputs share a color family. Increasing subsampling or
       # bit depth does not discard samples, although it can increase the encoded file size and encoder workload.
-      families = {p['family'] for p in parsed}
+      families = {p.family for p in parsed}
       if len(families) == 1:
         family = families.pop()
       else:
@@ -1507,8 +1507,8 @@ class Timeline(list):
         family = 'yuv'
 
       # Take the maximum of each
-      max_sub = max(p['subsampling'] for p in parsed)
-      max_depth = max(p['depth'] for p in parsed)
+      max_sub = max(p.subsampling for p in parsed)
+      max_depth = max(p.depth for p in parsed)
       # Prefer little-endian storage for high-bit-depth formats. This is a byte-order conversion, not a
       # bit-depth reduction, so choosing it does not lose image information.
       endian = 'le' if max_depth > 8 else ''
@@ -1542,11 +1542,11 @@ class Timeline(list):
 
     # First try to find an encoder-supported format from the same color family.
     candidates = [candidate for candidate in parsed_candidates
-                  if candidate[1]['family'] == computed_format['family']]
+                  if candidate[1].family == computed_format.family]
 
     # If that fails, fall back to yuv
     if not candidates:
-      candidates = [candidate for candidate in parsed_candidates if candidate[1]['family'] == 'yuv']
+      candidates = [candidate for candidate in parsed_candidates if candidate[1].family == 'yuv']
 
     if not candidates:
       sys.exit(f"Cannot select a pixel format for encoder {self.video_encoder.name!r}: "
@@ -1556,23 +1556,23 @@ class Timeline(list):
     # bit-depth reduction, and finally minimizes any remaining layout difference. This fallback can still lose
     # quality when no supported format retains the requested chroma or bit depth.
     output_format, selected_format = min(candidates, key=lambda candidate: (
-        max(0, computed_format['subsampling'] - candidate[1]['subsampling']),
-        max(0, computed_format['depth'] - candidate[1]['depth']),
-        abs(computed_format['subsampling'] - candidate[1]['subsampling']),
-        abs(computed_format['depth'] - candidate[1]['depth'])))
+        max(0, computed_format.subsampling - candidate[1].subsampling),
+        max(0, computed_format.depth - candidate[1].depth),
+        abs(computed_format.subsampling - candidate[1].subsampling),
+        abs(computed_format.depth - candidate[1].depth)))
 
     losses = []
 
-    if computed_format['family'] == 'yuva':
-      if selected_format['family'] != 'yuva':
+    if computed_format.family == 'yuva':
+      if selected_format.family != 'yuva':
         losses += ['discard alpha']
-    elif selected_format['family'] != computed_format['family']:
+    elif selected_format.family != computed_format.family:
       losses += ['convert the color model']
 
-    if selected_format['subsampling'] < computed_format['subsampling']:
+    if selected_format.subsampling < computed_format.subsampling:
       losses += ['reduce chroma detail']
 
-    if selected_format['depth'] < computed_format['depth']:
+    if selected_format.depth < computed_format.depth:
       losses += ['reduce bit depth']
 
     if losses:
@@ -1584,7 +1584,7 @@ class Timeline(list):
         loss_description = ', '.join(losses[:-1]) + f", and {losses[-1]}"
 
       warn_once(f"[yellow1]WARNING[/]: {self.video_encoder.name} cannot encode "
-                f"{computed_format['output_format']}. Using {output_format}, which may {loss_description}.")
+                f"{computed_format.output_format}. Using {output_format}, which may {loss_description}.")
 
     return output_format
 
@@ -2014,6 +2014,17 @@ class Clip:
 
 #-----------------------------------------------------------------------------------------------------------------------
 
+# family is yuv, yuvj, yuva, gray or gbr. subsampling is 444, 422, 420 or 400. endian is 'le', 'be', or '' for
+# 8-bit formats. output_format is the planar, little-endian format to convert to without losing anything.
+class PixelFormat(NamedTuple):
+  family: str
+  subsampling: int
+  depth: int
+  endian: str
+  output_format: str
+
+#-----------------------------------------------------------------------------------------------------------------------
+
 def parse_pixel_format(format_string):
   # These formats use a packed or semi-planar memory layout. Each maps to a planar format with the same
   # color model, chroma sampling, and bit depth, so this canonicalization itself does not reduce quality.
@@ -2042,8 +2053,7 @@ def parse_pixel_format(format_string):
 
   if format_string in packed_formats:
     family, subs, depth, endian, output_format = packed_formats[format_string]
-    return {'family': family, 'subsampling': subs, 'depth': depth, 'endian': endian,
-            'output_format': output_format}
+    return PixelFormat(family, subs, depth, endian, output_format)
 
   pattern = re.compile(r'^(yuvj?|yuva)(\d{3})p(\d+)?(le|be)?$')
 
@@ -2057,13 +2067,7 @@ def parse_pixel_format(format_string):
     # Prefer little-endian high-bit-depth planes. Byte order is only a memory-layout detail, so
     # converting big-endian input to little-endian preserves every sample.
     output_format = format_string if endian != 'be' else f"{family}{subs}p{depth}le"
-    return {
-        'family': family,
-        'subsampling': int(subs),
-        'depth': depth,
-        'endian': endian,
-        'output_format': output_format
-    }
+    return PixelFormat(family, int(subs), depth, endian, output_format)
 
   m = re.match(r'^gbrp(\d+)?(le|be)?$', format_string)
 
@@ -2075,13 +2079,7 @@ def parse_pixel_format(format_string):
   depth = int(depth) if depth else 8
   endian = endian or ''
 
-  return {
-      'family': 'gbr',
-      'subsampling': 444,
-      'depth': depth,
-      'endian': endian,
-      'output_format': f"gbrp{depth}le" if endian == 'be' else format_string
-  }
+  return PixelFormat('gbr', 444, depth, endian, f"gbrp{depth}le" if endian == 'be' else format_string)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3176,7 +3174,7 @@ def compute_lut(clip):
     return []
 
   pixel_format = parse_pixel_format(clip.pixel_format)
-  is_rgb = pixel_format['family'] == 'gbr'
+  is_rgb = pixel_format.family == 'gbr'
 
   # Let scale read the matrix from the frames when ffprobe didn't report it.
   matrix = {} if clip.color_space in (None, 'unknown') else {'in_color_matrix': clip.color_space}
@@ -3190,12 +3188,12 @@ def compute_lut(clip):
               Filter('lut3d', [], {'file': clip.lut, 'interp': 'tetrahedral'})]
 
   if is_rgb:
-    filters += [Filter('format', [], {'pix_fmts': pixel_format['output_format']})]
+    filters += [Filter('format', [], {'pix_fmts': pixel_format.output_format})]
   else:
     out_matrix = {} if not matrix else {'out_color_matrix': clip.color_space}
-    out_range = 'full' if pixel_format['family'] == 'yuvj' else 'limited'
+    out_range = 'full' if pixel_format.family == 'yuvj' else 'limited'
     filters += [Filter('scale', [], {**out_matrix, 'out_range': out_range}),
-                Filter('format', [], {'pix_fmts': pixel_format['output_format']})]
+                Filter('format', [], {'pix_fmts': pixel_format.output_format})]
 
   tags = {name: value for name, value in (('color_primaries', clip.color_primaries),
                                           ('color_trc', clip.color_transfer), ('colorspace', clip.color_space))
@@ -3219,7 +3217,7 @@ def compute_color(clip, timeline):
   matrices = [item.color_space for item in visual_clips]
   sdr_matrices = {'bt709', 'bt470bg', 'smpte170m', 'smpte240m', 'fcc'}
   if (len(set(matrices)) > 1 and all(matrix in sdr_matrices for matrix in matrices)
-      and all(parse_pixel_format(item.pixel_format)['family'] in ('yuv', 'yuvj', 'yuva')
+      and all(parse_pixel_format(item.pixel_format).family in ('yuv', 'yuvj', 'yuva')
               for item in visual_clips)):
     target = matrices[0]
     return [Filter('scale', [], {'in_color_matrix': clip.color_space, 'out_color_matrix': target,
@@ -3227,7 +3225,7 @@ def compute_color(clip, timeline):
             Filter('format', [], {'pix_fmts': timeline.max_pixel_format}),
             Filter('setparams', [], {'colorspace': target, 'range': 'limited'})]
 
-  if clip_pxl_fmt['family'] == video_pxl_fmt['family']:
+  if clip_pxl_fmt.family == video_pxl_fmt.family:
     return []
 
   return [Filter('scale', [], {'out_range': 'limited'})]
@@ -4616,7 +4614,7 @@ def check_dynamic_range(timeline):
               "clips will have the wrong brightness and colors.")
 
   output_format = timeline.max_pixel_format
-  if parse_pixel_format(output_format)['depth'] < 10:
+  if parse_pixel_format(output_format).depth < 10:
     warn_once(f"[yellow1]WARNING[/]: The output will be {output_format}, which has too few bits for HDR video, "
               f"so it will show banding. Use a video_encoder that supports 10-bit video, such as libx265.")
 
