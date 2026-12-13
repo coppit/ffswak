@@ -4479,8 +4479,10 @@ def copy_video(timeline: Timeline) -> bool:
 
   clip = timeline[0]
 
-  # Literally copy the file if there are no changes.
-  if (clip.video_filters == [] and clip.audio_filters == [] and
+  # Literally copy the file if there are no changes. The output must have both video and audio, since the input file
+  # has whatever streams the input has, such as audio that -v 0 removes.
+  if (timeline.max_video_bitrate is not None and timeline.max_audio_bitrate is not None and
+      clip.video_filters == [] and clip.audio_filters == [] and
       Path(clip.input_file).suffix.lower() == Path(timeline.output_file).suffix.lower()):
     cprint("[violet]Deleting the encoded file and copying the video (since there were no changes other than "
            "re-encoding) to avoid quality loss")

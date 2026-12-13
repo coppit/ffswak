@@ -208,3 +208,16 @@ def test_extension_alone_chooses_the_container_and_keeps_the_generated_name(medi
   output = outputs / f'{source.stem}.mp3'
   assert [stream['codec_name'] for stream in media.streams(output)] == ['mp3']
   assert_tone(media.audio(output), .2, 1.8, 660)
+
+
+
+@pytest.mark.integration
+def test_muted_audio_stays_out_when_the_input_is_copied(media):
+  # With no filters, an encode that isn't smaller is replaced by a copy of the input file. That copy would restore the
+  # audio that -v 0 removes. The source's video is HEVC near the encode's quality, so the encode isn't smaller.
+  source = media.directory / 'source.mp4'
+  run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=24:d=4', '-f', 'lavfi',
+       '-i', 'sine=d=4:sample_rate=8000', '-c:v', 'libx265', '-crf', '28', '-tag:v', 'hvc1', '-c:a', 'aac',
+       '-b:a', '8k', '-ac', '1', '-shortest', source], cwd=media.directory)
+  output = media.process('-v', '0', source)
+  assert [stream['codec_type'] for stream in media.streams(output)] == ['video']
