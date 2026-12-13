@@ -25,7 +25,7 @@ from pathlib import Path
 from pprint import pformat
 from typing import NamedTuple
 
-import humanize, psutil
+import ffmpeg, ffmpeg._run, ffmpeg._utils, ffmpeg.dag, ffmpeg.nodes, humanize, psutil
 from rich.console import Console
 from rich.highlighter import ReprHighlighter
 from rich.markup import escape
@@ -33,11 +33,66 @@ from rich.progress import Progress, ProgressColumn, BarColumn, TextColumn, TimeR
 from rich.text import Text
 from rich.traceback import install as install_pretty_exceptions
 
-# ffswak_ffmpeg is a patched copy of ffmpeg-python, which is no longer maintained. typed-ffmpeg, the maintained
-# alternative, was tried in https://github.com/coppit/ffswak/pull/27 and not used: it merges inputs of the same file
-# into one -i, which changes how ffswak reads its inputs; it still models output options as a dictionary, so
-# -metadata:g couldn't repeat; and it's pinned to one FFmpeg major version.
-import ffswak_ffmpeg as ffmpeg
+#-----------------------------------------------------------------------------------------------------------------------
+
+# ffmpeg-python hasn't had a release since 0.2.0 in 2019, so ffswak patches the two things it needs in place, which
+# keeps the change small compared to carrying a copy. typed-ffmpeg, the maintained alternative, was tried in
+# https://github.com/coppit/ffswak/pull/27 and not used: it merges inputs of the same file into one -i, which changes
+# how ffswak reads its inputs; it still models output options as a dictionary, so -metadata:g couldn't repeat; and
+# it's pinned to one FFmpeg major version.
+
+# The ffmpeg-python version the patches below were written for
+PATCHED_FFMPEG_PYTHON_VERSION = '0.2.0'
+
+_input_node_count = itertools.count()
+_original_input_node_init = ffmpeg.nodes.InputNode.__init__
+
+# Nodes are identified by a hash of their contents, so two input() calls with the same filename and options became
+# one node, which can't feed two filter chains (https://github.com/kkroening/ffmpeg-python/issues/880). Mixing a
+# counter into the hash gives each call its own -i.
+def _input_node_init(self, *args, **kwargs):
+  _original_input_node_init(self, *args, **kwargs)
+  self._KwargReprNode__hash = ffmpeg._utils.get_hash_int([self._KwargReprNode__hash, next(_input_node_count)])
+
+ffmpeg.nodes.InputNode.__init__ = _input_node_init
+
+# Options are a dictionary, so an option such as -metadata:g can't appear more than once. A list or tuple value now
+# repeats the option once per item. _run imported this function by name, so it's replaced there.
+def _convert_kwargs_to_cmd_line_args(kwargs):
+  args = []
+
+  for key in sorted(kwargs):
+    values = kwargs[key] if isinstance(kwargs[key], (list, tuple)) else [kwargs[key]]
+
+    for value in values:
+      args.append(f"-{key}")
+
+      if value is not None:
+        args.append(str(value))
+
+  return args
+
+ffmpeg._run.convert_kwargs_to_cmd_line_args = _convert_kwargs_to_cmd_line_args
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The input nodes of an ffmpeg-python output, in the order of their -i options, the same way ffmpeg.compile() orders
+# them.
+def ffmpeg_input_nodes(f_output):
+  sorted_nodes, _ = ffmpeg.dag.topo_sort(ffmpeg.nodes.get_stream_spec_nodes(f_output))
+  return [node for node in sorted_nodes if isinstance(node, ffmpeg.nodes.InputNode)]
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+def check_ffmpeg_python_version():
+  try:
+    installed = version('ffmpeg-python')
+  except PackageNotFoundError:
+    installed = "an unknown version"
+
+  if installed != PATCHED_FFMPEG_PYTHON_VERSION:
+    cprint(f"[yellow1]WARNING[/]: ffswak patches ffmpeg-python {PATCHED_FFMPEG_PYTHON_VERSION}, but "
+           f"{installed} is installed. The patches may not work.")
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -4289,7 +4344,7 @@ def encode_timeline(timeline):
 
   command = ffmpeg.compile(f_output, overwrite_output=True)
 
-  tally = SourcePacketTally(timeline, command, ffmpeg.get_input_nodes(f_output))
+  tally = SourcePacketTally(timeline, command, ffmpeg_input_nodes(f_output))
 
   try:
     kind = 'audio' if timeline.audio_only_output else 'video'
@@ -4594,6 +4649,8 @@ def main():
   # Let argparse render help and version without requiring FFmpeg to be installed.
   if not any(option in sys.argv for option in ('--help', '--version')):
     check_external_programs()
+
+  check_ffmpeg_python_version()
 
   timeline = parse_arguments()
   check_stabilization_support(timeline)

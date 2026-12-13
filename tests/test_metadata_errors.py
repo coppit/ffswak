@@ -206,6 +206,7 @@ def test_output_metadata_treats_missing_values_as_dont_care(app):
 
 
 def test_patched_ffmpeg_python_keeps_inputs_apart_and_repeats_list_options(app):
+  # Fails if an ffmpeg-python other than 0.2.0 no longer takes ffswak's patches
   first, second = app.ffmpeg.input('input.mp4'), app.ffmpeg.input('input.mp4')
   output = app.ffmpeg.output(first.video, second.audio, 'output.mp4',
                              **{'metadata:g': ['title=A title', 'artist=An artist']})
@@ -213,7 +214,7 @@ def test_patched_ffmpeg_python_keeps_inputs_apart_and_repeats_list_options(app):
   assert app.ffmpeg.compile(output) == [
       'ffmpeg', '-i', 'input.mp4', '-i', 'input.mp4', '-map', '0:v', '-map', '1:a',
       '-metadata:g', 'title=A title', '-metadata:g', 'artist=An artist', 'output.mp4']
-  assert app.ffmpeg.get_input_nodes(output) == [first.node, second.node]
+  assert app.ffmpeg_input_nodes(output) == [first.node, second.node]
 
 
 @pytest.mark.parametrize('value,limit_type,width,height', [
