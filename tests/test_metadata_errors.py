@@ -113,8 +113,10 @@ def test_preview_uses_the_first_working_hardware_encoder(app, monkeypatch, avail
 
 
 def clip(app):
-  return app.Clip(input_file='synthetic.mov', start=0, end=None, speedup=1,
-                  volume=1, stabilize=False, tripod=None, interlace_test=False)
+  return app.Clip(input_file='synthetic.mov', index=0, start=0, end=None,
+                  crop=app.Crop(app.CropType.FRACTION, 1, 1, 'c', 'm'), speedup=1, rotate=0, volume=1,
+                  stabilize=False, tripod=None, reverse=False, transition_duration=0, interlace_test=False, lut=None,
+                  lut_input='hlg')
 
 
 def test_missing_stream_bitrate_uses_container_bitrate(app, monkeypatch, probe_data):

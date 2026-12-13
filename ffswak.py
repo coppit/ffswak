@@ -14,8 +14,8 @@ if sys.version_info < (MIN_PYTHON_MAJOR, MIN_PYTHON_MINOR):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-import argparse, atexit, copy, datetime, json, math, os, random, re, select, shlex, shutil, signal, subprocess
-import tempfile, textwrap, threading, time, tomllib
+import argparse, atexit, copy, datetime, itertools, json, math, os, random, re, select, shlex, shutil, signal
+import subprocess, tempfile, textwrap, threading, time, tomllib
 from dataclasses import dataclass, field, fields
 from enum import Enum
 from fractions import Fraction as FractionBase
@@ -1246,7 +1246,7 @@ class Timeline(list):
   # transition can include part of the next clip, and vice versa. This creates a very odd effect. In this case,
   # shrink the transition between the two clips.
   def _smooth_adjacent_ranges(self, old_time_ranges, old_clips):
-    for prev_clip, clip in zip(self, self[1:]):
+    for prev_clip, clip in itertools.pairwise(self):
       previous_range = old_time_ranges[prev_clip.index]
       current_range = old_time_ranges[clip.index]
 
@@ -1306,7 +1306,7 @@ class Timeline(list):
   # xfade and acrossfade cannot run longer than either input. Padding can often make room for the requested
   # transition, but clips at file boundaries can still be shorter than it.
   def _shorten_long_transitions(self):
-    for prev_clip, clip in zip(self, self[1:]):
+    for prev_clip, clip in itertools.pairwise(self):
       maximum_transition_duration = min(prev_clip.output_duration, clip.output_duration)
       if clip.transition_duration > maximum_transition_duration:
         cprint(f"[yellow1]WARNING[/]: Shortening the transition between clips {prev_clip.index} and "
@@ -1740,8 +1740,25 @@ class Timeline(list):
 #-----------------------------------------------------------------------------------------------------------------------
 
 class Clip:
-  def __init__(self, ignore_video=False, **kwargs):
-    self.__dict__.update(kwargs)
+  # The per-file options are as parsed by add_clip_options(), and crop combines -cs and -cl. start and end are in source
+  # seconds, with None for the end of the input. index is the clip's position in the timeline.
+  def __init__(self, *, input_file, index, start, end, crop, speedup, rotate, volume, stabilize, tripod, reverse,
+               transition_duration, interlace_test, lut, lut_input, ignore_video=False):
+    self.input_file = input_file
+    self.index = index
+    self.start = start
+    self.end = end
+    self.crop = crop
+    self.speedup = speedup
+    self.rotate = rotate
+    self.volume = volume
+    self.stabilize = stabilize
+    self.tripod = tripod
+    self.reverse = reverse
+    self.transition_duration = transition_duration
+    self.interlace_test = interlace_test
+    self.lut = lut
+    self.lut_input = lut_input
     self.ignore_video = ignore_video
 
     # Set later, while building and running the ffmpeg commands
@@ -2705,26 +2722,16 @@ def split_clip_args(remainder_args, global_parser):
 
 # Flatten the structure so that the video is a series of clips, each with a start and end
 def make_clips(clip_args, timeline):
-  if len(clip_args.time_ranges) == 0:
-    time_ranges = [TimeRange(0, None)]
-  else:
-    time_ranges = clip_args.time_ranges
-    del clip_args.time_ranges
-
-  clip_args.crop = Crop(*clip_args.crop_size, *clip_args.crop_location)
-
-  del clip_args.crop_size
-  del clip_args.crop_location
+  time_ranges = clip_args.time_ranges or [TimeRange(0, None)]
+  crop = Crop(*clip_args.crop_size, *clip_args.crop_location)
 
   for time_range in time_ranges:
-    attrs = vars(clip_args)
-
-    attrs['start'] = time_range.start
-    attrs['end'] = time_range.end
-    attrs['index'] = len(timeline)
-    attrs['ignore_video'] = timeline.audio_only_requested
-
-    timeline += [Clip(**attrs)]
+    timeline += [Clip(input_file=clip_args.input_file, index=len(timeline), start=time_range.start,
+                      end=time_range.end, crop=crop, speedup=clip_args.speedup, rotate=clip_args.rotate,
+                      volume=clip_args.volume, stabilize=clip_args.stabilize, tripod=clip_args.tripod,
+                      reverse=clip_args.reverse, transition_duration=clip_args.transition_duration,
+                      interlace_test=clip_args.interlace_test, lut=clip_args.lut, lut_input=clip_args.lut_input,
+                      ignore_video=timeline.audio_only_requested)]
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2793,12 +2800,10 @@ def parse_arguments():
   dprint(f"Parsing remaining arguments {clips_argv}")
 
   # Process per-input options and time ranges
-  for file_number, arg_block in enumerate(split_clip_args(clips_argv, global_parser)):
+  for arg_block in split_clip_args(clips_argv, global_parser):
     dprint(f"- Parsed argument block {arg_block}")
     file_parser = ClipArgumentParser(global_parser, global_args)
     clip_args, remaining_args = file_parser.parse_known_args(arg_block)
-
-    clip_args.file_number = file_number
 
     # Parse ones that look like -1:20 (an option)
     for arg_value in remaining_args:
