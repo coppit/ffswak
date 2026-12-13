@@ -90,7 +90,11 @@ def convert_kwargs_to_cmd_line_args(kwargs):
     args = []
     for k in sorted(kwargs.keys()):
         v = kwargs[k]
-        args.append('-{}'.format(k))
-        if v is not None:
-            args.append('{}'.format(v))
+        # Patched for ffswak: a list or tuple value repeats the option once per item, as in -metadata:g a=1
+        # -metadata:g b=2.
+        values = v if isinstance(v, (list, tuple)) else [v]
+        for value in values:
+            args.append('-{}'.format(k))
+            if value is not None:
+                args.append('{}'.format(value))
     return args
