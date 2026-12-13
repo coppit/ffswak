@@ -861,7 +861,7 @@ class DimensionLimit:
   #---------------------------------------------------------------------------------------------------------------------
 
   def swap(self):
-    assert(self.type == DimensionLimitType.PIXELS)
+    assert self.type == DimensionLimitType.PIXELS
     return DimensionLimit(self.type, self.height, self.width)
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -938,20 +938,20 @@ class Crop:
   #---------------------------------------------------------------------------------------------------------------------
 
   def __post_init__(self):
-    assert(self.x in ('l', 'c', 'r') or isinstance(self.x, float) and 0 <= self.x <= 1)
-    assert(self.y in ('t', 'm', 'b') or isinstance(self.y, float) and 0 <= self.y <= 1)
+    assert self.x in ('l', 'c', 'r') or isinstance(self.x, float) and 0 <= self.x <= 1
+    assert self.y in ('t', 'm', 'b') or isinstance(self.y, float) and 0 <= self.y <= 1
 
     if self.type == CropType.FRACTION:
-      assert(0 < self.width <= 1 and 0 < self.height <= 1)
+      assert 0 < self.width <= 1 and 0 < self.height <= 1
 
     if self.type == CropType.PIXELS:
-      assert(self.width == int(self.width) and self.height == int(self.height))
+      assert self.width == int(self.width) and self.height == int(self.height)
 
   #---------------------------------------------------------------------------------------------------------------------
 
   @property
   def aspect_ratio(self):
-    assert(self.type in (CropType.ASPECT, CropType.PIXELS))
+    assert self.type in (CropType.ASPECT, CropType.PIXELS)
 
     return self.width / self.height
 
@@ -1443,7 +1443,7 @@ class Timeline(list):
     if self._output_file is not None:
       return self._output_file
 
-    assert(self.clips_adjusted)
+    assert self.clips_adjusted
 
     output_file = self._requested_output_file
 
@@ -1666,7 +1666,7 @@ class Timeline(list):
 
   @cached_property
   def output_duration(self):
-    assert(self.clips_adjusted)
+    assert self.clips_adjusted
 
     dprint("Computing output duration")
 
@@ -1693,7 +1693,7 @@ class Timeline(list):
 
   @property
   def estimated_file_size(self):
-    assert(self.clips_adjusted)
+    assert self.clips_adjusted
 
     dprint("Estimating output file size")
 
@@ -3288,7 +3288,7 @@ def compute_volume(clip):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def build_video_transition(clip, offset):
-  assert(offset >= 0)
+  assert offset >= 0
 
   if clip.transition_duration == 0:
     clip.video_transition_filter = Filter('concat', [], {'n': 2, 'v': 1, 'a': 0})
@@ -3299,7 +3299,7 @@ def build_video_transition(clip, offset):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def build_audio_transition(clip, offset):
-  assert(offset >= 0)
+  assert offset >= 0
 
   if clip.transition_duration == 0:
     clip.audio_transition_filter = Filter('concat', [], {'n': 2, 'v': 0, 'a': 1})
@@ -3683,7 +3683,7 @@ def compile_output_command(f_output, timeline, overwrite_output=False):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def build_copy_command(timeline):
-  assert(timeline.can_copy_video)
+  assert timeline.can_copy_video
 
   clip = timeline[0]
 
@@ -3699,7 +3699,7 @@ def build_copy_command(timeline):
 
   dprint(f"- Building video pipeline for clip {clip.index}")
 
-  assert(all(video_filter.name == 'transpose' for video_filter in clip.video_filters))
+  assert all(video_filter.name == 'transpose' for video_filter in clip.video_filters)
 
   # Allow re-encoding of the audio, since it's fast
   f_previous_audio = build_audio_encode_command(timeline)
@@ -4301,7 +4301,7 @@ def prepare(timeline):
     # Look for clip metadata line, which comes later
     m = re.search(r'clip\s*:\s*(\d+)', line)
     if m:
-      assert(current_resolution is not None)
+      assert current_resolution is not None
 
       clip_index = int(m.group(1))
       timeline[clip_index].filtered_dims = current_resolution
