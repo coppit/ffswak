@@ -520,9 +520,9 @@ class Config:
     except FileNotFoundError:
       return cls()
     except tomllib.TOMLDecodeError as e:
-      raise ConfigError(f"{path} is not valid TOML: {e}")
+      raise ConfigError(f"{path} is not valid TOML: {e}") from e
     except OSError as e:
-      raise ConfigError(f"Cannot read {path}: {e.strerror}")
+      raise ConfigError(f"Cannot read {path}: {e.strerror}") from e
 
     config_fields = {config_field.name: config_field for config_field in fields(cls)}
 
@@ -557,7 +557,7 @@ class Config:
       try:
         dimensions_type(getattr(config, name))
       except argparse.ArgumentTypeError as e:
-        raise ConfigError(f"{name} in {path}: {e}")
+        raise ConfigError(f"{name} in {path}: {e}") from e
 
     return config
 
@@ -2395,7 +2395,7 @@ def dimensions_type(arg_value):
     return DimensionLimit(limit_type, width, height)
   except (TypeError, ValueError, OverflowError):
     raise argparse.ArgumentTypeError(f'Invalid dimensions format: "{arg_value}". Expected format is ".5", '
-                                     '".5,1", "16:9", or "1280x720"')
+                                     '".5,1", "16:9", or "1280x720"') from None
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2425,7 +2425,7 @@ def crop_size_type(arg_value):
     return (crop_type, width, height)
   except (TypeError, ValueError, OverflowError):
     raise argparse.ArgumentTypeError(f'Invalid crop format: "{arg_value}". '
-                                     'Expected format is ".5", ".5,.9", "16:9", or "1280x720"')
+                                     'Expected format is ".5", ".5,.9", "16:9", or "1280x720"') from None
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2454,7 +2454,7 @@ def crop_location_type(arg_value):
     return (x, y)
   except ValueError:
     raise argparse.ArgumentTypeError(f'Invalid crop location: "{arg_value}". Expected format is "lt", "ct", '
-                                     '"rt", "lm", "cm", "rm", "lb", "cb", "rb", or "x,y"')
+                                     '"rt", "lm", "cm", "rm", "lb", "cb", "rb", or "x,y"') from None
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2462,7 +2462,7 @@ def nonnegative_time_type(arg_value):
   try:
     return in_seconds(arg_value)
   except (TypeError, ValueError, OverflowError):
-    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, non-negative time.')
+    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, non-negative time.') from None
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2564,7 +2564,7 @@ def time_range_type(arg_value):
   except ValueError:
     raise argparse.ArgumentTypeError(f'Invalid time range format: "{arg_value}". Expected format is start-end, '
                                      "where the times are as described in the help, or empty to indicate the "
-                                     "start or end of the video")
+                                     "start or end of the video") from None
 
   return TimeRange(start, end)
 
@@ -2598,7 +2598,7 @@ def positive_int_type(arg_value):
     if value <= 0:
       raise ValueError
   except ValueError:
-    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a positive integer.')
+    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a positive integer.') from None
 
   return value
 
@@ -2608,7 +2608,7 @@ def positive_float_type(arg_value):
   try:
     value = float(arg_value)
   except (TypeError, ValueError, OverflowError):
-    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, positive number.')
+    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, positive number.') from None
 
   if not math.isfinite(value) or value <= 0:
     raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, positive number.')
@@ -2621,7 +2621,7 @@ def nonnegative_float_type(arg_value):
   try:
     value = float(arg_value)
   except (TypeError, ValueError, OverflowError):
-    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, non-negative number.')
+    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, non-negative number.') from None
 
   if not math.isfinite(value) or value < 0:
     raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite, non-negative number.')
@@ -2634,7 +2634,7 @@ def rotation_type(arg_value):
   try:
     angle = float(arg_value)
   except (TypeError, ValueError, OverflowError):
-    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite number of degrees.')
+    raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite number of degrees.') from None
 
   if not math.isfinite(angle):
     raise argparse.ArgumentTypeError(f'"{arg_value}" must be a finite number of degrees.')
@@ -3570,7 +3570,7 @@ def parse_to_dtu(iso8601_time):
     try:
       return datetime.datetime.fromisoformat(iso8601_time)
     except ValueError as e:
-      raise ValueError(f"Could not parse time string '{iso8601_time}'. Original error: {e}")
+      raise ValueError(f"Could not parse time string '{iso8601_time}'. Original error: {e}") from e
 
   raise ValueError("unknown time format")
 
