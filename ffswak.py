@@ -610,14 +610,15 @@ class Config:
     defaults = cls()
 
     if reference:
-      introduction = f"ffswak's current built-in defaults, for reference. ffswak does not read this file, and " \
-          f"replaces it whenever the defaults or settings change. To change a setting, edit {cls.FILENAME} " \
-          "in this directory instead."
+      introduction = (f"ffswak's current built-in defaults, for reference. ffswak does not read this file, and "
+                      f"replaces it whenever the defaults or settings change. To change a setting, edit {cls.FILENAME} "
+                      "in this directory instead.")
     else:
-      introduction = "ffswak configuration. Every setting below is commented out, so ffswak uses its built-in " \
-          "default. To change a setting, uncomment it and edit its value. Settings left commented out follow " \
-          "any future changes to the built-in defaults. Command-line options override these settings. " \
-          f"{cls.REFERENCE_FILENAME} in this directory always shows the current defaults and settings."
+      introduction = ("ffswak configuration. Every setting below is commented out, so ffswak uses its built-in "
+                      "default. To change a setting, uncomment it and edit its value. Settings left commented out "
+                      "follow any future changes to the built-in defaults. Command-line options override these "
+                      f"settings. {cls.REFERENCE_FILENAME} in this directory always shows the current defaults and "
+                      "settings.")
 
     lines = cls._template_comment(introduction)
 
@@ -1132,8 +1133,8 @@ class Timeline(list):
 
     # An explicit filename is relative to cwd unless -O supplies a base.  The configured default directory applies
     # only to generated filenames.
-    self.output_dir = output_dir if output_dir is not None else \
-        (str(Path.cwd()) if requested_output_file is not None else CONFIG.expanded_output_dir)
+    self.output_dir = (output_dir if output_dir is not None else
+                       (str(Path.cwd()) if requested_output_file is not None else CONFIG.expanded_output_dir))
     self._requested_output_file = requested_output_file
     self._output_file = None
     self.frame_rate_limit = global_args.frame_rate_limit
@@ -1190,8 +1191,8 @@ class Timeline(list):
 
       # Extend the playback end of the previous clip. For a reversed clip,
       # playback reaches its source start last.
-      if not prev_clip.reverse and \
-              prev_clip.end + transition_duration * prev_clip.speedup <= prev_clip.input_duration:
+      if (not prev_clip.reverse and
+          prev_clip.end + transition_duration * prev_clip.speedup <= prev_clip.input_duration):
         prev_clip_adjusted_end = prev_clip.end + transition_duration * prev_clip.speedup
       elif prev_clip.reverse and prev_clip.start - transition_duration * prev_clip.speedup >= 0:
         prev_clip_adjusted_start = prev_clip.start - transition_duration * prev_clip.speedup
@@ -1270,10 +1271,10 @@ class Timeline(list):
       overlap = clip.end - prev_clip.start if clip.reverse else prev_clip.end - clip.start
       combined_speed = prev_clip.speedup + clip.speedup
       desired_overlap = clip.transition_duration * combined_speed / 2
-      end_padding = max(0, previous_range.start - prev_clip.start) if prev_clip.reverse \
-          else max(0, prev_clip.end - previous_range.end)
-      start_padding = max(0, clip.end - current_range.end) if clip.reverse \
-          else max(0, current_range.start - clip.start)
+      end_padding = (max(0, previous_range.start - prev_clip.start) if prev_clip.reverse
+                     else max(0, prev_clip.end - previous_range.end))
+      start_padding = (max(0, clip.end - current_range.end) if clip.reverse
+                       else max(0, current_range.start - clip.start))
       adjustment = min(max(0, overlap - desired_overlap), end_padding + start_padding)
 
       # Retract equal output durations where possible, redistributing any remainder when one side runs out of
@@ -2054,8 +2055,7 @@ def parse_pixel_format(format_string):
 
     # Prefer little-endian high-bit-depth planes. Byte order is only a memory-layout detail, so
     # converting big-endian input to little-endian preserves every sample.
-    output_format = format_string if endian != 'be' else \
-        f"{family}{subs}p{depth}le"
+    output_format = format_string if endian != 'be' else f"{family}{subs}p{depth}le"
     return {
         'family': family,
         'subsampling': int(subs),
@@ -2278,8 +2278,8 @@ def output_dir_description():
 #-----------------------------------------------------------------------------------------------------------------------
 
 def global_options_parser():
-  usage = "%(prog)s [global options] -- [per-file options] input_file [time_ranges ...] " \
-      "[ [per-file options] input_file [time_ranges... ] ... ]"
+  usage = ("%(prog)s [global options] -- [per-file options] input_file [time_ranges ...] "
+           "[ [per-file options] input_file [time_ranges... ] ... ]")
 
   parser = argparse.ArgumentParser(
       prog='ffswak', usage=usage, formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -2511,8 +2511,8 @@ def in_seconds(time_string):
   seconds = int(seconds)
   fraction = 0 if fraction_digits == '' else float('.'+fraction_digits)
 
-  if hours < 0 or minutes < 0 or seconds < 0 or \
-          hours > 0 and minutes > 59 or minutes > 0 and seconds > 59:
+  if (hours < 0 or minutes < 0 or seconds < 0 or
+      hours > 0 and minutes > 59 or minutes > 0 and seconds > 59):
     raise ValueError(f"{time_string} is not a valid [[HH:]MM:]SS value")
 
   total_seconds = 3600 * hours + 60 * minutes + seconds + fraction
@@ -2867,8 +2867,8 @@ def encoded_file_not_much_smaller(timeline):
   if len(timeline) == 1 and (timeline[0].start, timeline[0].end) == (0, timeline[0].input_duration):
     input_size = Path(timeline[0].input_file).stat().st_size
     comparison = 'original size'
-  elif all(clip.source_packet_size is not None for clip in timeline) and \
-          sum(clip.source_packet_size for clip in timeline) > 0:
+  elif (all(clip.source_packet_size is not None for clip in timeline) and
+        sum(clip.source_packet_size for clip in timeline) > 0):
     input_size = sum(clip.source_packet_size for clip in timeline)
     comparison = 'source media size, excluding container overhead,'
   else:
@@ -2882,8 +2882,8 @@ def encoded_file_not_much_smaller(timeline):
     smaller_or_larger = 'smaller'
     percent_difference = 100 * (input_size - output_size) / input_size
 
-  percent_difference_text = f" ({percent_difference:.0f}% {smaller_or_larger} than " \
-      f"the {comparison} of {humanize.naturalsize(input_size)})"
+  percent_difference_text = (f" ({percent_difference:.0f}% {smaller_or_larger} than "
+                             f"the {comparison} of {humanize.naturalsize(input_size)})")
 
   cprint(f"[violet]Output file size is {humanize.naturalsize(output_size)}{percent_difference_text}[/]")
 
@@ -3472,9 +3472,9 @@ def build_video_encode_command(timeline):
 
       f_video = ffmpeg.input(blank_video_filename).video
 
-      video_filters = [Filter('setpts', [f"PTS*{clip.output_duration}"], {})] + \
-                      compute_fps(timeline, clip, timeline.max_avg_frame_rate) + compute_timebase(timeline) + \
-                      clip.video_filters[1:]
+      video_filters = ([Filter('setpts', [f"PTS*{clip.output_duration}"], {})] +
+                       compute_fps(timeline, clip, timeline.max_avg_frame_rate) + compute_timebase(timeline) +
+                       clip.video_filters[1:])
 
     dprint("    - Video filters:")
     dprint(pformat(video_filters), prefix='      ')
@@ -3623,8 +3623,8 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
 
       # iPhone HDR video also carries Dolby Vision metadata, which describes the colors before grading. Players
       # that use it would undo the LUT's look, so leave it out and keep the plain HLG or PQ video.
-      if any(clip.lut is not None for clip in timeline) and \
-              encoder_has_dolby_vision_option(CONFIG.ffmpeg, encoder.name):
+      if (any(clip.lut is not None for clip in timeline) and
+          encoder_has_dolby_vision_option(CONFIG.ffmpeg, encoder.name)):
         named_params['dolbyvision'] = 0
 
       # Helps prevent failures with some malformed input videos
@@ -3792,8 +3792,8 @@ class SourcePacketTally:
         if clip.input_dims is not None and not (clip.video_filters and clip.video_filters[0].name == 'color'):
           streams.append(('v:0', clip.encode_video_input))
 
-        if clip.audio_stream_index is not None and \
-                not (clip.audio_filters and clip.audio_filters[0].name == 'anullsrc'):
+        if (clip.audio_stream_index is not None and
+            not (clip.audio_filters and clip.audio_filters[0].name == 'anullsrc')):
           streams.append((f"a:{clip.audio_stream_index}", clip.encode_audio_input))
 
         if not streams:
@@ -4003,8 +4003,8 @@ def run_ffmpeg(command, output_file, progress=None, progress_callback=None, pack
       print_ffmpeg_failure(command, full_output_buffer)
       sys.exit(return_code)
 
-    return [f[0] for f in full_output_buffer if f[1] == 'stdout'], \
-        [f[0] for f in full_output_buffer if f[1] == 'stderr']
+    return ([f[0] for f in full_output_buffer if f[1] == 'stdout'],
+            [f[0] for f in full_output_buffer if f[1] == 'stderr'])
   finally:
     signal.signal(signal.SIGINT, original_sigint_handler)
     process.stdout.close()
@@ -4091,8 +4091,8 @@ class OutputSizeEstimator:
     self.window = max(self.MIN_ENCODED_SECONDS, self.WINDOW_FRACTION * timeline.output_duration)
 
     # Short videos encode quickly anyway, and the minimum would cover most of them.
-    self.enabled = len(timeline) == 1 and not clip.reverse and 0 in packet_tally.expected_streams and \
-        self.MIN_ENCODED_SECONDS <= timeline.output_duration / 2
+    self.enabled = (len(timeline) == 1 and not clip.reverse and 0 in packet_tally.expected_streams and
+                    self.MIN_ENCODED_SECONDS <= timeline.output_duration / 2)
 
     if not self.enabled:
       return
@@ -4209,16 +4209,11 @@ class EstimatedSizeColumn(ProgressColumn):
 
 def run_ffmpeg_with_progress(command, description, output_file, target_seconds, show_time, packet_tally=None,
                              size_estimator=None):
-  columns = [TextColumn('[progress.description]{task.description}')] + \
-      ([TimeColumn()] if show_time else []) + \
-      [
-          BarColumn(),
-          TextColumn('[progress.percentage]{task.percentage:>3.0f}%'),
-          '•',
-          TimeRemainingColumn(elapsed_when_finished=True, compact=True),
-          TimeDescription()
-      ] + \
-      ([EstimatedSizeColumn(size_estimator)] if size_estimator is not None and size_estimator.enabled else [])
+  columns = ([TextColumn('[progress.description]{task.description}')] +
+             ([TimeColumn()] if show_time else []) +
+             [BarColumn(), TextColumn('[progress.percentage]{task.percentage:>3.0f}%'), '•',
+              TimeRemainingColumn(elapsed_when_finished=True, compact=True), TimeDescription()] +
+             ([EstimatedSizeColumn(size_estimator)] if size_estimator is not None and size_estimator.enabled else []))
 
   with Progress(*columns) as progress:
     task = progress.add_task(f"[violet]{description}", total=target_seconds)
@@ -4366,8 +4361,8 @@ def copy_video(timeline):
   clip = timeline[0]
 
   # Literally copy the file if there are no changes.
-  if clip.video_filters == [] and clip.audio_filters == [] and \
-          Path(clip.input_file).suffix.lower() == Path(timeline.output_file).suffix.lower():
+  if (clip.video_filters == [] and clip.audio_filters == [] and
+      Path(clip.input_file).suffix.lower() == Path(timeline.output_file).suffix.lower()):
     cprint("[violet]Deleting the encoded file and copying the video (since there were no changes other than "
            "re-encoding) to avoid quality loss")
 
@@ -4435,14 +4430,14 @@ def adjust_video_orientation(timeline):
     if clip.filtered_dims.aspect_ratio == 1:
       clip_aspect_ratios['=1'] += 1
 
-  if timeline.dimensions_limit.width > timeline.dimensions_limit.height and clip_aspect_ratios['>1'] == 0 and \
-          clip_aspect_ratios['<1'] > 0:
+  if (timeline.dimensions_limit.width > timeline.dimensions_limit.height and clip_aspect_ratios['>1'] == 0 and
+      clip_aspect_ratios['<1'] > 0):
     cprint(f"[yellow1]WARNING[/]: You specified a landscape width and height of {timeline.dimensions_limit}, "
            "but none of the videos are landscape. Swapping the height and width.")
     timeline.dimensions_limit = timeline.dimensions_limit.swap()
 
-  if timeline.dimensions_limit.width < timeline.dimensions_limit.height and clip_aspect_ratios['<1'] == 0 and \
-          clip_aspect_ratios['>1'] > 0:
+  if (timeline.dimensions_limit.width < timeline.dimensions_limit.height and clip_aspect_ratios['<1'] == 0 and
+      clip_aspect_ratios['>1'] > 0):
     cprint(f"[yellow1]WARNING[/]: You specified a portrait width and height of {timeline.dimensions_limit}, "
            "but none of the videos are portrait. Swapping the height and width.")
     timeline.dimensions_limit = timeline.dimensions_limit.swap()

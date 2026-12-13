@@ -181,8 +181,8 @@ def test_per_input_lut_swaps_colors_and_keeps_color_tags(media):
   output = media.process('-T', '0', '--', '--lut-input', 'sdr', '-L', lut, first, second)
 
   stream = media.probe(output)['streams'][0]
-  assert (stream['color_primaries'], stream['color_transfer'], stream['color_space']) == \
-      ('smpte170m', 'smpte170m', 'smpte170m')
+  assert ((stream['color_primaries'], stream['color_transfer'], stream['color_space']) ==
+          ('smpte170m', 'smpte170m', 'smpte170m'))
 
   frames = media.decode(output)
   assert_color(frames[:2 * FPS, 8:112, 8:152], COLORS[0][::-1])

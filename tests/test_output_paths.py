@@ -190,12 +190,12 @@ def test_audio_only_output_is_requested_or_implied_by_the_inputs(app, tmp_path):
   timeline = timeline_for(app, output_dir=str(tmp_path), output_file='output.mp4')
   timeline.append(SimpleNamespace(input_file='song.m4a', video_bitrate=None, audio_bitrate=128000))
   # Only -o decides whether later inputs' video is dropped, so an audio-only first input must not drop it.
-  assert (timeline.audio_only_requested, timeline.audio_only_output, timeline.output_extension) == \
-         (False, True, '.m4a')
+  assert ((timeline.audio_only_requested, timeline.audio_only_output, timeline.output_extension) ==
+          (False, True, '.m4a'))
   timeline.append(SimpleNamespace(input_file='movie.mov', video_bitrate=500000, audio_bitrate=128000))
-  assert (timeline.audio_only_requested, timeline.audio_only_output, timeline.output_extension) == \
-         (False, False, '.mp4')
+  assert ((timeline.audio_only_requested, timeline.audio_only_output, timeline.output_extension) ==
+          (False, False, '.mp4'))
 
   timeline = timeline_for(app, output_dir=str(tmp_path), output_file='output.mp3')
-  assert (timeline.audio_only_requested, timeline.audio_only_output, timeline.output_extension) == \
-         (True, True, '.mp3')
+  assert ((timeline.audio_only_requested, timeline.audio_only_output, timeline.output_extension) ==
+          (True, True, '.mp3'))
