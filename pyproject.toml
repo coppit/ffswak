@@ -43,6 +43,7 @@ package = [
 
 [tool.ruff]
 target-version = "py311"
+indent-width = 2
 
 [tool.ruff.lint]
 select = ["F821", "PLW0602"]
