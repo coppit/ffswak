@@ -1713,9 +1713,6 @@ class Timeline(list):
 
       if self.output_dims is not None and clip.filtered_dims is not None:
         estimated_clip_size *= int(self.output_dims) / int(clip.filtered_dims)
-#            else:
-#                # TODO: Use crop information to estimate.
-#                estimated_clip_size *= int(self.output_dims) / int(clip.filtered_dims)
 
       estimated_file_size += estimated_clip_size
 
