@@ -1692,11 +1692,14 @@ class Timeline(list):
 
   #---------------------------------------------------------------------------------------------------------------------
 
+  # The size of the selected source media, from each clip's average bitrate. It's a fallback baseline for
+  # encoded_file_not_much_smaller(), like the source packet tally it stands in for, so it doesn't account for crop or
+  # scaling.
   @property
   def estimated_file_size(self):
     assert self.clips_adjusted
 
-    dprint("Estimating output file size")
+    dprint("Estimating the size of the selected source media")
 
     estimated_file_size = 0
 
@@ -1708,12 +1711,9 @@ class Timeline(list):
 
       adjusted_duration = clip.output_duration - next_transition_duration
 
-      dprint(f"  - Adding estimated file size {humanize.naturalsize(clip.overall_bitrate*adjusted_duration)}")
-
       estimated_clip_size = clip.overall_bitrate * adjusted_duration
 
-      if self.output_dims is not None and clip.filtered_dims is not None:
-        estimated_clip_size *= int(self.output_dims) / int(clip.filtered_dims)
+      dprint(f"  - Adding estimated file size {humanize.naturalsize(estimated_clip_size)}")
 
       estimated_file_size += estimated_clip_size
 
