@@ -961,14 +961,15 @@ class Crop:
   #---------------------------------------------------------------------------------------------------------------------
 
   def __str__(self):
-    if self.type == CropType.ASPECT:
-      sep = ':'
-    elif self.type == CropType.FRACTION:
-      sep = ','
-    elif self.type == CropType.PIXELS:
-      sep = 'x'
-    else:
-      raise AssertionError(f"Unknown crop type {self.type}")
+    match self.type:
+      case CropType.ASPECT:
+        sep = ':'
+      case CropType.FRACTION:
+        sep = ','
+      case CropType.PIXELS:
+        sep = 'x'
+      case _:
+        raise AssertionError(f"Unknown crop type {self.type}")
 
     return f"[{self.type} {self.width}{sep}{self.height} {self.x}{self.y}]"
 
@@ -3013,17 +3014,15 @@ def compute_deinterlace(clip):
 
 def compute_rotation(clip):
   # Clockwise 90 degrees
-  if clip.rotate == 0:
-    return []
-
-  if clip.rotate == 90:
-    return [Filter('transpose', [], {'dir': 'clock'})]
-
-  if clip.rotate == 270:
-    return [Filter('transpose', [], {'dir': 'cclock'})]
-
-  if clip.rotate == 180:
-    return [Filter('transpose', [], {'dir': 'cclock'}), Filter('transpose', [], {'dir': 'cclock'})]
+  match clip.rotate:
+    case 0:
+      return []
+    case 90:
+      return [Filter('transpose', [], {'dir': 'clock'})]
+    case 270:
+      return [Filter('transpose', [], {'dir': 'cclock'})]
+    case 180:
+      return [Filter('transpose', [], {'dir': 'cclock'}), Filter('transpose', [], {'dir': 'cclock'})]
 
   # Here we go. Thanks to ChatGPT for helping me finish the initial derivation.
   in_angle = clip.rotate % 180
@@ -3064,40 +3063,43 @@ def compute_crop(crop):
   if crop.width == 1 and crop.height == 1 and crop.type == CropType.FRACTION:
     return []
 
-  if crop.x == 'l':
-    x_pos = '0'
-  elif crop.x == 'c':
-    x_pos = '(iw-ow)/2'
-  elif crop.x == 'r':
-    x_pos = 'iw-ow'
-  else:
-    # it's a fractional offset
-    x_pos = f"(iw-ow)*{crop.x}"
+  match crop.x:
+    case 'l':
+      x_pos = '0'
+    case 'c':
+      x_pos = '(iw-ow)/2'
+    case 'r':
+      x_pos = 'iw-ow'
+    case _:
+      # it's a fractional offset
+      x_pos = f"(iw-ow)*{crop.x}"
 
-  if crop.y == 't':
-    y_pos = '0'
-  elif crop.y == 'm':
-    y_pos = '(ih-oh)/2'
-  elif crop.y == 'b':
-    y_pos = 'ih-oh'
-  else:
-    # it's a fractional offset
-    y_pos = f"(ih-oh)*{crop.y}"
+  match crop.y:
+    case 't':
+      y_pos = '0'
+    case 'm':
+      y_pos = '(ih-oh)/2'
+    case 'b':
+      y_pos = 'ih-oh'
+    case _:
+      # it's a fractional offset
+      y_pos = f"(ih-oh)*{crop.y}"
 
   # Make it even for the encoder. Round down
-  if crop.type == CropType.PIXELS:
-    width = f"trunc({crop.width}/2)*2"
-    height = f"trunc({crop.height}/2)*2"
-  elif crop.type == CropType.ASPECT:
-    ar = crop.aspect_ratio
+  match crop.type:
+    case CropType.PIXELS:
+      width = f"trunc({crop.width}/2)*2"
+      height = f"trunc({crop.height}/2)*2"
+    case CropType.ASPECT:
+      ar = crop.aspect_ratio
 
-    width = f"trunc((if(gte(iw/ih,{ar}),ih*{ar},iw))/2)*2"
-    height = f"trunc((if(gte(iw/ih,{ar}),ih,iw/{ar}))/2)*2"
-  elif crop.type == CropType.FRACTION:
-    width = f"trunc({crop.width}*iw/2)*2"
-    height = f"trunc({crop.height}*ih/2)*2"
-  else:
-    raise AssertionError(f"Unknown crop type {crop.type}")
+      width = f"trunc((if(gte(iw/ih,{ar}),ih*{ar},iw))/2)*2"
+      height = f"trunc((if(gte(iw/ih,{ar}),ih,iw/{ar}))/2)*2"
+    case CropType.FRACTION:
+      width = f"trunc({crop.width}*iw/2)*2"
+      height = f"trunc({crop.height}*ih/2)*2"
+    case _:
+      raise AssertionError(f"Unknown crop type {crop.type}")
 
   return [Filter('crop', [], {'w': width, 'h': height, 'x': x_pos, 'y': y_pos})]
 
