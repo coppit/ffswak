@@ -3597,7 +3597,7 @@ def build_audio_encode_command(timeline: Timeline) -> FfmpegStream | None:
 #-----------------------------------------------------------------------------------------------------------------------
 
 def parse_to_dtu(iso8601_time: datetime.datetime | str) -> datetime.datetime:
-  if isinstance(iso8601_time, datetime.date):
+  if isinstance(iso8601_time, datetime.datetime):
     if iso8601_time.tzinfo is None:
       raise ValueError("Input datetime.datetime object must be timezone-aware (UTC)")
 
