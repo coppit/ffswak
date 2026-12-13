@@ -171,6 +171,14 @@ def get_args(stream_spec, overwrite_output=False):
     return args
 
 
+# Patched for ffswak: the input nodes in the order of their -i options, so that a caller can find the input index of
+# each input() call.
+def get_input_nodes(stream_spec):
+    """Return the input nodes in the order that get_args gives their ``-i`` options."""
+    sorted_nodes, _ = topo_sort(get_stream_spec_nodes(stream_spec))
+    return [node for node in sorted_nodes if isinstance(node, InputNode)]
+
+
 @output_operator()
 def compile(stream_spec, cmd='ffmpeg', overwrite_output=False):
     """Build command-line for invoking ffmpeg.
@@ -326,4 +334,4 @@ def run(
     return out, err
 
 
-__all__ = ['compile', 'Error', 'get_args', 'run', 'run_async']
+__all__ = ['compile', 'Error', 'get_args', 'get_input_nodes', 'run', 'run_async']
