@@ -15,8 +15,9 @@ from test_video import quadrants
 @pytest.mark.integration
 @pytest.mark.parametrize('collision', [False, True])
 def test_explicit_output_path_is_preserved_or_uniquified(media, collision):
-  # One small frame is enough to exercise real output creation and collision protection.
-  source = media.encode('source.mov', np.zeros((1, 64, 64, 3), dtype=np.uint8))
+  # A few small frames are enough to exercise real output creation and collision protection. With only one or two
+  # frames, libx265 intermittently reports a garbage DTS that the MP4 muxer rejects ("pts/dts pair unsupported").
+  source = media.encode('source.mov', np.zeros((6, 64, 64, 3), dtype=np.uint8))
   base = media.directory / 'outputs'
   requested = base / 'nested' / 'chosen.mp4'
   requested.parent.mkdir(parents=True)
