@@ -25,13 +25,19 @@ from pathlib import Path
 from pprint import pformat
 from typing import NamedTuple
 
-import ffmpeg, humanize, psutil
+import humanize, psutil
 from rich.console import Console
 from rich.highlighter import ReprHighlighter
 from rich.markup import escape
 from rich.progress import Progress, ProgressColumn, BarColumn, TextColumn, TimeRemainingColumn
 from rich.text import Text
 from rich.traceback import install as install_pretty_exceptions
+
+# ffswak_ffmpeg is a patched copy of ffmpeg-python, which is no longer maintained. typed-ffmpeg, the maintained
+# alternative, was tried in https://github.com/coppit/ffswak/pull/27 and not used: it merges inputs of the same file
+# into one -i, which changes how ffswak reads its inputs; it still models output options as a dictionary, so
+# -metadata:g couldn't repeat; and it's pinned to one FFmpeg major version.
+import ffswak_ffmpeg as ffmpeg
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3389,23 +3395,13 @@ atexit.register(_temporary_files.cleanup)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-# Workaround for https://github.com/kkroening/ffmpeg-python/issues/880
-def unique_input_file(input_file):
-  temp_file = _temporary_files.create(input_file)
-
-  Path(temp_file).symlink_to(os.path.abspath(input_file))
-
-  return temp_file
-
-#-----------------------------------------------------------------------------------------------------------------------
-
 def build_prep_command(timeline, skip_stabilization=False):
   build_av_filters(timeline, 'prep', skip_stabilization)
 
   f_outputs = []
 
   for clip in timeline:
-    f_input = ffmpeg.input(unique_input_file(clip.input_file))
+    f_input = ffmpeg.input(clip.input_file)
 
     if clip.video_filters:
       f_video = f_input.video
@@ -3425,8 +3421,6 @@ def build_video_encode_command(timeline):
   f_previous_video = None
 
   for clip in timeline:
-    clip.encode_video_input = unique_input_file(clip.input_file)
-
     # A preview decodes with the hardware where that was measured to help, on the encoder's GPU. FFmpeg falls back
     # to software decoding for video the hardware can't decode.
     input_options = {}
@@ -3437,7 +3431,8 @@ def build_video_encode_command(timeline):
       if timeline.video_encoder.device_option is not None and timeline.video_encoder_device is not None:
         input_options['hwaccel_device'] = timeline.video_encoder_device
 
-    f_input = ffmpeg.input(clip.encode_video_input, **input_options)
+    f_input = ffmpeg.input(clip.input_file, **input_options)
+    clip.encode_video_input = f_input.node
 
     dprint(f"- Building video pipeline for clip {clip.index}")
 
@@ -3485,8 +3480,8 @@ def build_audio_encode_command(timeline):
   f_previous_audio = None
 
   for clip in timeline:
-    clip.encode_audio_input = unique_input_file(clip.input_file)
-    f_input = ffmpeg.input(clip.encode_audio_input)
+    f_input = ffmpeg.input(clip.input_file)
+    clip.encode_audio_input = f_input.node
 
     dprint(f"- Building audio pipeline for clip {clip.index}")
 
@@ -3621,6 +3616,9 @@ def build_encode_command_with_parameters(timeline, f_previous_video, f_previous_
   if timeline.output_container.ffmpeg_format is not None:
     named_params['format'] = timeline.output_container.ffmpeg_format
 
+  # One -metadata:g option per tag
+  named_params['metadata:g'] = [f"{key}={value}" for key, value in timeline.output_metadata.items()]
+
   f_output = ffmpeg.output(*input_streams, timeline.output_file, **named_params)
 
   # The hwupload filter added by build_video_encode_command uploads to this device. Only VAAPI uploads.
@@ -3643,25 +3641,6 @@ def build_encode_command(timeline):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-def add_output_metadata_options(command, output_file, metadata):
-  # ffmpeg-python models output options as a dictionary, but FFmpeg needs one repeated -metadata:g option per tag.
-  # Insert those narrowly scoped options after graph construction and immediately before the output filename.
-  output_index = command.index(output_file)
-  metadata_options = []
-
-  for key, value in metadata.items():
-    metadata_options += ['-metadata:g', f"{key}={value}"]
-
-  return command[:output_index] + metadata_options + command[output_index:]
-
-#-----------------------------------------------------------------------------------------------------------------------
-
-def compile_output_command(f_output, timeline, overwrite_output=False):
-  command = ffmpeg.compile(f_output, overwrite_output=overwrite_output)
-  return add_output_metadata_options(command, timeline.output_file, timeline.output_metadata)
-
-#-----------------------------------------------------------------------------------------------------------------------
-
 def build_copy_command(timeline):
   assert timeline.can_copy_video
 
@@ -3670,7 +3649,7 @@ def build_copy_command(timeline):
   # Ignore the transpose filter. We'll handle it in metadata instead with the -display_rotation argument to the run
   # command
   # This is the reverse of what the user specified. Positive values are *counter-clockwise*
-  params = {'filename': unique_input_file(clip.input_file)}
+  params = {'filename': clip.input_file}
 
   if clip.rotate:
     params['display_rotation'] = int(-(-clip.presentation_rotation + clip.rotate))
@@ -3743,7 +3722,9 @@ class SourcePacketTally:
   Checksums are ignored; packet records are consumed immediately, never kept in logs.
   """
 
-  def __init__(self, timeline, command):
+  # input_nodes are the ffmpeg input nodes of command's -i options, in order. Without them, inputs are matched by
+  # filename.
+  def __init__(self, timeline, command, input_nodes=None):
     self.timeline = timeline
     self.command = list(command)
     self.readers = {}
@@ -3759,7 +3740,8 @@ class SourcePacketTally:
     self.latest_time = [None] * len(timeline)
 
     try:
-      inputs = [command[i + 1] for i, arg in enumerate(command[:-1]) if arg == '-i']
+      filenames = [command[i + 1] for i, arg in enumerate(command[:-1]) if arg == '-i']
+      inputs = filenames if input_nodes is None else input_nodes
 
       for index, clip in enumerate(timeline):
         clip.source_packet_size = None
@@ -3781,12 +3763,12 @@ class SourcePacketTally:
         self.readers[reader] = index
         self.writers.append(writer)
 
-        for stream, input_path in streams:
+        for stream, clip_input in streams:
           # Reuse this clip's existing demuxer, rather than extending an earlier
           # occurrence of the same file to a later clip's end time.
-          source_index = next(i for i, path in enumerate(inputs) if
-                              (path == input_path if input_path is not None else
-                               Path(path).resolve() == Path(clip.input_file).resolve()))
+          source_index = next(i for i, (source, filename) in enumerate(zip(inputs, filenames)) if
+                              (source == clip_input if clip_input is not None else
+                               Path(filename).resolve() == Path(clip.input_file).resolve()))
           self.command += ['-map', f"{source_index}:{stream}"]
 
         self.command += ['-c', 'copy', '-t', str(clip.end), '-avoid_negative_ts', 'disabled',
@@ -4299,15 +4281,15 @@ def prepare(timeline):
 def encode_timeline(timeline):
   f_output = build_encode_command(timeline)
 
-  dprint_command("Encode command", compile_output_command(f_output, timeline))
+  dprint_command("Encode command", ffmpeg.compile(f_output))
 
   if _debug:
     dprint("<Skipping ffmpeg encoding command>")
     return
 
-  command = compile_output_command(f_output, timeline, overwrite_output=True)
+  command = ffmpeg.compile(f_output, overwrite_output=True)
 
-  tally = SourcePacketTally(timeline, command)
+  tally = SourcePacketTally(timeline, command, ffmpeg.get_input_nodes(f_output))
 
   try:
     kind = 'audio' if timeline.audio_only_output else 'video'
@@ -4356,7 +4338,7 @@ def copy_video(timeline):
 
   try:
     f_output = build_copy_command(timeline)
-    command = compile_output_command(f_output, timeline, overwrite_output=True)
+    command = ffmpeg.compile(f_output, overwrite_output=True)
   finally:
     timeline._output_file = encoded_file
 

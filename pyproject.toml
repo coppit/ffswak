@@ -10,7 +10,6 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "GPL-3.0-only"
 dependencies = [
-    "ffmpeg-python>=0.2,<0.3",
     "humanize>=4,<5",
     "psutil>=7,<8",
     "rich>=14,<15",
@@ -26,6 +25,10 @@ Changelog = "https://github.com/coppit/ffswak/blob/main/CHANGELOG.md"
 
 [tool.setuptools]
 py-modules = ["ffswak"]
+packages = ["ffswak_ffmpeg"]
+
+[tool.setuptools.package-data]
+ffswak_ffmpeg = ["LICENSE", "README.md"]
 
 [dependency-groups]
 test = [
@@ -44,12 +47,16 @@ package = [
 [tool.ruff]
 target-version = "py311"
 indent-width = 2
+# A copy of ffmpeg-python, kept close to the original
+extend-exclude = ["ffswak_ffmpeg"]
 
 [tool.ruff.lint]
 select = ["B904", "F821", "PLW0602"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# ffswak.py imports ffswak_ffmpeg from beside it
+pythonpath = ["."]
 addopts = "-ra -n 4"
 markers = [
     "integration: generates, processes, and decodes real videos (requires ffmpeg and ffprobe)",
