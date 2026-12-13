@@ -21,6 +21,7 @@ from enum import Enum
 from fractions import Fraction as FractionBase
 from functools import cache, cached_property, lru_cache
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from pprint import pformat
 from typing import NamedTuple
 
@@ -459,7 +460,7 @@ class Config:
   # Relative to the current directory at the time it's used
   @property
   def expanded_output_dir(self):
-    return os.path.abspath(os.path.expanduser(self.output_dir))
+    return os.path.abspath(Path(self.output_dir).expanduser())
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -494,19 +495,19 @@ class Config:
   # ~/.config/ffswak/config.toml.
   @staticmethod
   def path():
-    config_home = os.environ.get('XDG_CONFIG_HOME', '')
+    config_home = Path(os.environ.get('XDG_CONFIG_HOME', ''))
 
     # The specification says to ignore a relative path.
-    if not os.path.isabs(config_home):
-      config_home = os.path.join(os.path.expanduser('~'), '.config')
+    if not config_home.is_absolute():
+      config_home = Path.home() / '.config'
 
-    return os.path.join(config_home, 'ffswak', Config.FILENAME)
+    return str(config_home / 'ffswak' / Config.FILENAME)
 
   #---------------------------------------------------------------------------------------------------------------------
 
   @staticmethod
   def reference_path():
-    return os.path.join(os.path.dirname(Config.path()), Config.REFERENCE_FILENAME)
+    return str(Path(Config.path()).with_name(Config.REFERENCE_FILENAME))
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -688,7 +689,7 @@ class Config:
   @classmethod
   def write_template(cls, path):
     try:
-      os.makedirs(os.path.dirname(path), exist_ok=True)
+      Path(path).parent.mkdir(parents=True, exist_ok=True)
 
       with open(path, 'x') as config_file:
         config_file.write(cls.template())
@@ -720,20 +721,21 @@ class Config:
       return
 
     # Replace the file atomically, which works even though it's read-only, and never leaves a partial file behind.
-    directory = os.path.dirname(path)
+    directory = Path(path).parent
 
     try:
-      os.makedirs(directory, exist_ok=True)
-      descriptor, temporary_path = tempfile.mkstemp(dir=directory, prefix='.config.default.', suffix='.tmp')
+      directory.mkdir(parents=True, exist_ok=True)
+      descriptor, temporary_name = tempfile.mkstemp(dir=directory, prefix='.config.default.', suffix='.tmp')
+      temporary_path = Path(temporary_name)
 
       try:
         with os.fdopen(descriptor, 'w') as temporary_file:
           temporary_file.write(content)
 
-        os.chmod(temporary_path, 0o444)
-        os.replace(temporary_path, path)
+        temporary_path.chmod(0o444)
+        temporary_path.replace(path)
       except BaseException:
-        os.unlink(temporary_path)
+        temporary_path.unlink()
         raise
     except OSError as e:
       eprint(f"[yellow1]WARNING[/]: Could not write {escape(path)}: {e.strerror}")
@@ -1131,7 +1133,7 @@ class Timeline(list):
     # An explicit filename is relative to cwd unless -O supplies a base.  The configured default directory applies
     # only to generated filenames.
     self.output_dir = output_dir if output_dir is not None else \
-        (os.getcwd() if requested_output_file is not None else CONFIG.expanded_output_dir)
+        (str(Path.cwd()) if requested_output_file is not None else CONFIG.expanded_output_dir)
     self._requested_output_file = requested_output_file
     self._output_file = None
     self.frame_rate_limit = global_args.frame_rate_limit
@@ -1184,7 +1186,7 @@ class Timeline(list):
       transition_duration = clip.transition_duration
 
       dprint(f"- Before: {prev_clip} --> {clip.transition_duration} s transition --> {clip}",
-             paths=[os.path.basename(prev_clip.input_file), os.path.basename(clip.input_file)])
+             paths=[Path(prev_clip.input_file).name, Path(clip.input_file).name])
 
       # Extend the playback end of the previous clip. For a reversed clip,
       # playback reaches its source start last.
@@ -1238,7 +1240,7 @@ class Timeline(list):
         clip.start = clip_adjusted_start
 
       dprint(f"- After: {prev_clip} --> {clip.transition_duration} s transition --> {clip}",
-             paths=[os.path.basename(prev_clip.input_file), os.path.basename(clip.input_file)])
+             paths=[Path(prev_clip.input_file).name, Path(clip.input_file).name])
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -1285,7 +1287,7 @@ class Timeline(list):
                f"{old_clips[clip.index]}. Consider merging them.")
         dprint("- Smoothing the transition")
         dprint(f"  - Before: {prev_clip} --> {clip.transition_duration} s transition --> {clip}",
-               paths=[os.path.basename(prev_clip.input_file), os.path.basename(clip.input_file)])
+               paths=[Path(prev_clip.input_file).name, Path(clip.input_file).name])
 
       if prev_clip.reverse:
         prev_clip.start += end_adjustment
@@ -1299,7 +1301,7 @@ class Timeline(list):
 
       if adjustment > 0:
         dprint(f"  - After: {prev_clip} --> {clip.transition_duration} s transition --> {clip}",
-               paths=[os.path.basename(prev_clip.input_file), os.path.basename(clip.input_file)])
+               paths=[Path(prev_clip.input_file).name, Path(clip.input_file).name])
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -1393,7 +1395,7 @@ class Timeline(list):
     if self._requested_output_file is None:
       return None
 
-    return os.path.splitext(self._requested_output_file)[1].lower()
+    return Path(self._requested_output_file).suffix.lower()
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -1445,14 +1447,15 @@ class Timeline(list):
     output_file = self._requested_output_file
 
     if output_file is None:
-      filenames = [os.path.splitext(os.path.basename(clip.input_file))[0] for clip in self]
+      filenames = [Path(clip.input_file).stem for clip in self]
       merged_filename = '-'.join(filenames)
       suffix = '-preview' if self.preview else ''
-      output_file = os.path.join(self.output_dir, f"{merged_filename}{suffix}{self.output_extension}")
+      output_file = Path(self.output_dir) / f"{merged_filename}{suffix}{self.output_extension}"
     else:
-      # os.path.join leaves an absolute requested filename unchanged.
-      output_file = os.path.join(self.output_dir, output_file)
+      # Joining leaves an absolute requested filename unchanged.
+      output_file = Path(self.output_dir) / output_file
 
+    # Unlike Path.resolve(), abspath() normalizes ".." without following symlinks.
     output_file = os.path.abspath(output_file)
 
     root, requested_extension = os.path.splitext(output_file)
@@ -1670,7 +1673,7 @@ class Timeline(list):
     output_duration = 0
 
     for clip in self:
-      dprint(f"- {clip}", paths=[os.path.basename(clip.input_file)])
+      dprint(f"- {clip}", paths=[Path(clip.input_file).name])
 
       # Don't double-count the transitions
       next_transition_duration = 0 if clip.index == len(self)-1 else self[clip.index+1].transition_duration
@@ -1697,7 +1700,7 @@ class Timeline(list):
     estimated_file_size = 0
 
     for clip in self:
-      dprint(f"- {clip}", paths=[os.path.basename(clip.input_file)])
+      dprint(f"- {clip}", paths=[Path(clip.input_file).name])
 
       # Don't double-count the transitions
       next_transition_duration = 0 if clip.index == len(self)-1 else self[clip.index+1].transition_duration
@@ -1937,7 +1940,7 @@ class Clip:
   # Include overhead
   @property
   def overall_bitrate(self):
-    return os.path.getsize(self.input_file) / self.input_duration
+    return Path(self.input_file).stat().st_size / self.input_duration
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -2005,7 +2008,7 @@ class Clip:
     speedup_str = '' if self.speedup == 1 else f" {self.speedup}x"
     time_range = TimeRange(self.end, self.start) if self.reverse else TimeRange(self.start, self.end)
 
-    return f"Clip {self.index} ({os.path.basename(self.input_file)} {time_range}{speedup_str})"
+    return f"Clip {self.index} ({Path(self.input_file).name} {time_range}{speedup_str})"
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -2264,7 +2267,7 @@ def package_version():
     return version('ffswak')
   except PackageNotFoundError:
     # Support running a source checkout before installing the package.
-    with open(os.path.join(os.path.dirname(__file__), 'pyproject.toml'), 'rb') as metadata:
+    with (Path(__file__).parent / 'pyproject.toml').open('rb') as metadata:
       return tomllib.load(metadata)['project']['version']
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -2567,7 +2570,7 @@ def time_range_type(arg_value):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def video_file_type(arg_value):
-  if not os.path.isfile(arg_value):
+  if not Path(arg_value).is_file():
     raise argparse.ArgumentTypeError(f'File "{arg_value}" does not exist or is not a regular file.')
 
   return arg_value
@@ -2575,11 +2578,11 @@ def video_file_type(arg_value):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def lut_file_type(arg_value):
-  if not os.path.isfile(arg_value):
+  if not Path(arg_value).is_file():
     raise argparse.ArgumentTypeError(f'LUT file "{arg_value}" does not exist or is not a regular file.')
 
   # FFmpeg's lut3d filter reads these formats, choosing by extension.
-  extension = os.path.splitext(arg_value)[1].lower()
+  extension = Path(arg_value).suffix.lower()
   if extension not in ('.cube', '.3dl', '.dat', '.m3d', '.csp'):
     raise argparse.ArgumentTypeError(f'LUT file "{arg_value}" must be a .cube, .3dl, .dat, .m3d or .csp file.')
 
@@ -2695,7 +2698,7 @@ def split_clip_args(remainder_args, global_parser):
 
   for arg in remainder_args:
     # A file given as an option's value, such as a LUT, isn't an input file.
-    is_input_file = os.path.isfile(arg) and previous_arg not in FILE_VALUED_OPTIONS
+    is_input_file = Path(arg).is_file() and previous_arg not in FILE_VALUED_OPTIONS
     previous_arg = arg
 
     # Finalize if we saw the file already and (1) it's a file, or (2) it's a flag (not a time string)
@@ -2756,7 +2759,7 @@ def validate_output_extension(parser, output_file):
   if output_file is None:
     return
 
-  extension = os.path.splitext(output_file)[1].lower()
+  extension = Path(output_file).suffix.lower()
 
   if extension in OUTPUT_CONTAINERS:
     return
@@ -2859,10 +2862,10 @@ def encoded_file_not_much_smaller(timeline):
   if _debug:
     return True
 
-  output_size = os.path.getsize(timeline.output_file)
+  output_size = Path(timeline.output_file).stat().st_size
 
   if len(timeline) == 1 and (timeline[0].start, timeline[0].end) == (0, timeline[0].input_duration):
-    input_size = os.path.getsize(timeline[0].input_file)
+    input_size = Path(timeline[0].input_file).stat().st_size
     comparison = 'original size'
   elif all(clip.source_packet_size is not None for clip in timeline) and \
           sum(clip.source_packet_size for clip in timeline) > 0:
@@ -3361,16 +3364,15 @@ class TemporaryFiles:
   #---------------------------------------------------------------------------------------------------------------------
 
   def create(self, input_file, extension=None, directory=None):
-    basename = os.path.basename(input_file)
-    root, input_extension = os.path.splitext(basename)
-    suffix = extension if extension is not None else input_extension
+    input_path = Path(input_file)
+    suffix = extension if extension is not None else input_path.suffix
 
-    with tempfile.NamedTemporaryFile(mode='w+', prefix=f"{root}-", suffix=suffix, delete=False,
+    with tempfile.NamedTemporaryFile(mode='w+', prefix=f"{input_path.stem}-", suffix=suffix, delete=False,
                                      dir=directory) as temporary_file:
       path = temporary_file.name
 
     self.paths.append(path)
-    os.remove(path)
+    Path(path).unlink()
 
     return path
 
@@ -3378,8 +3380,8 @@ class TemporaryFiles:
 
   def cleanup(self):
     for path in self.paths:
-      if os.path.exists(path):
-        os.remove(path)
+      if Path(path).exists():
+        Path(path).unlink()
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -3392,7 +3394,7 @@ atexit.register(_temporary_files.cleanup)
 def unique_input_file(input_file):
   temp_file = _temporary_files.create(input_file)
 
-  os.symlink(os.path.abspath(input_file), temp_file)
+  Path(temp_file).symlink_to(os.path.abspath(input_file))
 
   return temp_file
 
@@ -3584,7 +3586,7 @@ def adjust_iso8601_time(iso8601_time, offset):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def file_creation_time_iso8601(filepath, offset=0):
-  timestamp_seconds = os.stat(filepath).st_ctime
+  timestamp_seconds = Path(filepath).stat().st_ctime
 
   utc_dt = datetime.datetime.fromtimestamp(timestamp_seconds, tz=datetime.UTC)
 
@@ -3723,30 +3725,35 @@ def time_completion(line):
 #-----------------------------------------------------------------------------------------------------------------------
 
 def ensure_output_directory(output_file):
-  output_dir = os.path.dirname(output_file)
+  output_dir = Path(output_file).parent
 
-  if os.path.lexists(output_dir) and not os.path.isdir(output_dir):
+  if (output_dir.exists() or output_dir.is_symlink()) and not output_dir.is_dir():
     cprint(f'[red]Cannot use output directory "{output_dir}"[/]: it is not a directory.')
     sys.exit(1)
 
   try:
-    os.makedirs(output_dir, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
   except OSError as error:
     cprint(f'[red]Cannot create output directory "{output_dir}"[/]: {error}')
     sys.exit(1)
 
-  if not os.path.isdir(output_dir):
+  if not output_dir.is_dir():
     cprint(f'[red]Cannot use output directory "{output_dir}"[/]: it is not a directory.')
     sys.exit(1)
 
 #-----------------------------------------------------------------------------------------------------------------------
 
 def cleanup_output_file(output_file):
-  if output_file is None or not os.path.lexists(output_file) or os.path.isdir(output_file):
+  if output_file is None:
+    return
+
+  path = Path(output_file)
+
+  if not (path.exists() or path.is_symlink()) or path.is_dir():
     return
 
   try:
-    os.remove(output_file)
+    path.unlink()
   except OSError as error:
     cprint(f'[yellow1]WARNING[/]: Could not remove incomplete output file "{output_file}": {error}')
 
@@ -3803,7 +3810,7 @@ class SourcePacketTally:
           # occurrence of the same file to a later clip's end time.
           source_index = next(i for i, path in enumerate(inputs) if
                               (path == input_path if input_path is not None else
-                               os.path.realpath(path) == os.path.realpath(clip.input_file)))
+                               Path(path).resolve() == Path(clip.input_file).resolve()))
           self.command += ['-map', f"{source_index}:{stream}"]
 
         self.command += ['-c', 'copy', '-t', str(clip.end), '-avoid_negative_ts', 'disabled',
@@ -4094,7 +4101,7 @@ class OutputSizeEstimator:
 
     # Match the baseline that encoded_file_not_much_smaller() uses where possible.
     if (clip.start, clip.end) == (0, clip.input_duration):
-      self.baseline = os.path.getsize(clip.input_file)
+      self.baseline = Path(clip.input_file).stat().st_size
     else:
       self.baseline = clip.overall_bitrate * (clip.end - clip.start)
 
@@ -4341,7 +4348,7 @@ def encode_timeline(timeline):
     tally.close()
 
   os.utime(timeline.output_file,
-           (os.path.getatime(timeline[0].input_file), parse_to_dtu(timeline.output_creation_time).timestamp()))
+           (Path(timeline[0].input_file).stat().st_atime, parse_to_dtu(timeline.output_creation_time).timestamp()))
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -4360,11 +4367,11 @@ def copy_video(timeline):
 
   # Literally copy the file if there are no changes.
   if clip.video_filters == [] and clip.audio_filters == [] and \
-          os.path.splitext(clip.input_file)[1].lower() == os.path.splitext(timeline.output_file)[1].lower():
+          Path(clip.input_file).suffix.lower() == Path(timeline.output_file).suffix.lower():
     cprint("[violet]Deleting the encoded file and copying the video (since there were no changes other than "
            "re-encoding) to avoid quality loss")
 
-    os.remove(timeline.output_file)
+    Path(timeline.output_file).unlink()
 
     shutil.copy2(clip.input_file, timeline.output_file)
     return False
@@ -4372,7 +4379,7 @@ def copy_video(timeline):
   # Write the copy beside the encoded file, and only replace the encoded file once the copy succeeds. That way a copy
   # failure still leaves the user with a usable (if larger) output.
   encoded_file = timeline.output_file
-  copied_file = _temporary_files.create(encoded_file, directory=os.path.dirname(encoded_file))
+  copied_file = _temporary_files.create(encoded_file, directory=Path(encoded_file).parent)
 
   timeline._output_file = copied_file
 
@@ -4396,10 +4403,10 @@ def copy_video(timeline):
     cprint("[yellow1]WARNING[/]: Copying the video stream failed. Keeping the encoded file.")
     return True
 
-  os.replace(copied_file, encoded_file)
+  Path(copied_file).replace(encoded_file)
 
   os.utime(encoded_file,
-           (os.path.getatime(timeline[0].input_file), parse_to_dtu(timeline.output_creation_time).timestamp()))
+           (Path(timeline[0].input_file).stat().st_atime, parse_to_dtu(timeline.output_creation_time).timestamp()))
 
   return True
 
@@ -4583,7 +4590,7 @@ def check_aac_silence_hang(timeline):
 
   for index, clip in enumerate(timeline):
     if clip.audio_bitrate is None and any(later.audio_bitrate is not None for later in timeline[index + 1:]):
-      eprint(f"[red]Error[/]: {escape(os.path.basename(clip.input_file))} has no audio, and a later clip has "
+      eprint(f"[red]Error[/]: {escape(Path(clip.input_file).name)} has no audio, and a later clip has "
              "audio. FFmpeg 9.1's aac encoder can hang forever on silence followed by sound "
              "(https://code.ffmpeg.org/FFmpeg/FFmpeg/issues/25580). Use another audio encoder, such as "
              "--audio-encoder aac_at on a Mac, or another FFmpeg version.")
@@ -4599,8 +4606,8 @@ def check_dynamic_range(timeline):
 
   for clip in visual_clips:
     if clip.lut is not None and clip.dynamic_range != clip.lut_input:
-      warn_once(f"[yellow1]WARNING[/]: {escape(os.path.basename(clip.input_file))} is "
-                f"{LUT_INPUTS[clip.dynamic_range]} video, but the LUT {escape(os.path.basename(clip.lut))} is "
+      warn_once(f"[yellow1]WARNING[/]: {escape(Path(clip.input_file).name)} is "
+                f"{LUT_INPUTS[clip.dynamic_range]} video, but the LUT {escape(Path(clip.lut).name)} is "
                 f"for {LUT_INPUTS[clip.lut_input]} video (--lut-input {clip.lut_input}), so its colors will "
                 "likely be wrong. If the LUT is made for this kind of video, use --lut-input "
                 f"{clip.dynamic_range}.")

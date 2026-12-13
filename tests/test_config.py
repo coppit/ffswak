@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import tomllib
+from pathlib import Path
 
 import pytest
 from conftest import ROOT
@@ -38,7 +39,7 @@ def test_file_overrides_only_the_settings_it_sets(app, tmp_path):
                                  'output_dir = "~/Movies"\nvideo_quality = 24\nwarning_threshold = 12.5\n'
                                  'preserved_metadata_keys = ["title"]\n'))
   assert config.output_dir == '~/Movies'
-  assert config.expanded_output_dir == os.path.expanduser('~/Movies')
+  assert config.expanded_output_dir == str(Path('~/Movies').expanduser())
   assert config.video_quality == 24
   assert config.warning_threshold == 12.5
   assert config.preserved_metadata_keys == ['title']

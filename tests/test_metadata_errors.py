@@ -3,6 +3,7 @@ import importlib.util
 import signal
 import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -282,12 +283,11 @@ def test_video_file_parser_rejects_a_directory(app, tmp_path):
 
 def test_temporary_file_owner_removes_paths_it_created(app):
   temporary_files = app.TemporaryFiles()
-  path = temporary_files.create('input.mov')
-  assert not app.os.path.exists(path)
-  with open(path, 'w') as file:
-    file.write('temporary data')
+  path = Path(temporary_files.create('input.mov'))
+  assert not path.exists()
+  path.write_text('temporary data')
   temporary_files.cleanup()
-  assert not app.os.path.exists(path)
+  assert not path.exists()
 
 
 def test_compute_fps_uses_the_supplied_video_not_module_state(app, monkeypatch):
@@ -582,8 +582,7 @@ def test_failed_video_copy_keeps_the_encoded_file(app, monkeypatch, tmp_path):
 
   def failing_ffmpeg(command, output_file, *args, **kwargs):
     copy_targets.append(output_file)
-    with open(output_file, 'wb') as partial:
-      partial.write(b'partial')
+    Path(output_file).write_bytes(b'partial')
     app.cleanup_output_file(output_file)
     raise SystemExit(1)
 
