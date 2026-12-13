@@ -1340,6 +1340,10 @@ class Timeline(list):
 
   #---------------------------------------------------------------------------------------------------------------------
 
+  # This decides only whether copying is possible, not whether it's better than encoding. Testing found no good
+  # bits-per-pixel threshold for when re-encoding HEVC pays off: videos at .13 bits/pixel sometimes got a lot smaller,
+  # and nothing above .17 failed to benefit. So ffswak always encodes, then copies instead if the encoded file is
+  # larger, to avoid quality loss.
   @property
   def can_copy_video(self):
     if len(self) != 1 or self.max_video_bitrate is None:
@@ -1356,27 +1360,6 @@ class Timeline(list):
       return False
 
     return True
-
-    # The following gets more into "should encode". I did some testing to see if there was a good heuristic for when
-    # we should re-encode an h265 video. Unfortunately, even videos with bits/pixel of .13 sometimes got a lot
-    # smaller with re-encoding. Nothing more than .17 failed to benefit from re-encoding. This makes me think that
-    # the strategy should be to always re-encode, and if the resulting file is larger, then fast copy to avoid
-    # quality loss. This is what I implemented
-
-#        if codec != 'hevc':
-#            return False
-#
-#        input_bit_depth = parse_pixel_format(clip.pixel_format)['depth']
-#
-#        bits_per_pixel = clip.video_bitrate / clip.input_dims.width / clip.input_dims.height / clip.avg_frame_rate
-#
-#        # Adjust for bit depth
-#        bits_per_pixel *= 10/input_bit_depth
-#
-#        if bits_per_pixel < REENCODE_THRESHOLD:
-#            return False
-#
-#        return True
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -2940,9 +2923,6 @@ def build_video_stream_filters(timeline, clip, kind, skip_stabilization):
   # Force every clip to use the max fps, so that xfade will work. Also normalize the timebase, for the same reason
   clip.video_filters += compute_fps(timeline, clip, timeline.max_avg_frame_rate)
   clip.video_filters += compute_timebase(timeline)
-
-  # Boost red for underwater
-#    clip.video_filters += [Filter('curves', [], {'red': '0/.75 .25/1 1/1'})]
 
   clip.video_filters += compute_stabilize(clip, kind, skip_stabilization)
 
