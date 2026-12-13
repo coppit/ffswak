@@ -77,5 +77,5 @@ warn_unused_ignores = true
 
 # ffmpeg-python has no type information.
 [[tool.mypy.overrides]]
-module = ["ffmpeg"]
+module = ["ffmpeg", "ffmpeg.*"]
 ignore_missing_imports = true

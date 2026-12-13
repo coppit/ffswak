@@ -205,14 +205,16 @@ def test_output_metadata_treats_missing_values_as_dont_care(app):
   assert timeline.output_metadata['artist'] == 'A. Artist'
 
 
-def test_compiled_output_command_repeats_each_metadata_option(app):
-  timeline = SimpleNamespace(output_file='output.mp4', output_metadata={'title': 'A title', 'artist': 'An artist'})
-  output = app.ffmpeg.output(app.ffmpeg.input('input.mp4').video, timeline.output_file)
+def test_patched_ffmpeg_python_keeps_inputs_apart_and_repeats_list_options(app):
+  # Fails if an ffmpeg-python other than 0.2.0 no longer takes ffswak's patches
+  first, second = app.ffmpeg.input('input.mp4'), app.ffmpeg.input('input.mp4')
+  output = app.ffmpeg.output(first.video, second.audio, 'output.mp4',
+                             **{'metadata:g': ['title=A title', 'artist=An artist']})
 
-  command = app.compile_output_command(output, timeline)
-  output_index = command.index(timeline.output_file)
-  assert command[output_index-4:output_index] == [
-      '-metadata:g', 'title=A title', '-metadata:g', 'artist=An artist']
+  assert app.ffmpeg.compile(output) == [
+      'ffmpeg', '-i', 'input.mp4', '-i', 'input.mp4', '-map', '0:v', '-map', '1:a',
+      '-metadata:g', 'title=A title', '-metadata:g', 'artist=An artist', 'output.mp4']
+  assert app.ffmpeg_input_nodes(output) == [first.node, second.node]
 
 
 @pytest.mark.parametrize('value,limit_type,width,height', [
@@ -588,7 +590,7 @@ def test_failed_video_copy_keeps_the_encoded_file(app, monkeypatch, tmp_path):
 
   monkeypatch.setattr(app, 'cprint', lambda message: None)
   monkeypatch.setattr(app, 'build_copy_command', lambda timeline: timeline.output_file)
-  monkeypatch.setattr(app, 'compile_output_command', lambda f_output, timeline, **kwargs: ['ffmpeg', f_output])
+  monkeypatch.setattr(app.ffmpeg, 'compile', lambda f_output, **kwargs: ['ffmpeg', f_output])
   monkeypatch.setattr(app, 'run_ffmpeg', failing_ffmpeg)
   app.copy_video(timeline)
   assert encoded.read_bytes() == b'encoded'
