@@ -17,7 +17,7 @@ if sys.version_info < (MIN_PYTHON_MAJOR, MIN_PYTHON_MINOR):
 import argparse, atexit, copy, datetime, itertools, json, math, os, random, re, select, shlex, shutil, signal
 import subprocess, tempfile, textwrap, threading, time, tomllib
 from dataclasses import dataclass, field, fields
-from enum import Enum
+from enum import StrEnum
 from fractions import Fraction as FractionBase
 from functools import cache, cached_property, lru_cache
 from importlib.metadata import PackageNotFoundError, version
@@ -810,7 +810,7 @@ class Dimensions:
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-class DimensionLimitType(Enum):
+class DimensionLimitType(StrEnum):
   PIXELS = 'pixels'
   RELATIVE = 'relative'
   ASPECT = 'aspect'
@@ -912,14 +912,14 @@ class Fraction(FractionBase):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-class CropType(Enum):
+class CropType(StrEnum):
   ASPECT = 'aspect'
   FRACTION = 'fraction'
   PIXELS = 'pixels'
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-class InterlaceType(Enum):
+class InterlaceType(StrEnum):
   PROGRESSIVE = 'progressive'
   TFF = 'tff'
   BFF = 'bff'
@@ -970,7 +970,7 @@ class Crop:
     else:
       raise AssertionError(f"Unknown crop type {self.type}")
 
-    return f"[{self.type.value} {self.width}{sep}{self.height} {self.x}{self.y}]"
+    return f"[{self.type} {self.width}{sep}{self.height} {self.x}{self.y}]"
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -2189,7 +2189,7 @@ def detect_interlacing(interlace_test, input_file):
 
   if interlace_type in (InterlaceType.TFF, InterlaceType.BFF):
     try:
-      pullup_type, _ = run_idet(input_file, f"setfield={interlace_type.value},pullup,idet")
+      pullup_type, _ = run_idet(input_file, f"setfield={interlace_type},pullup,idet")
     except ValueError as e:
       cprint(f"[red]Error during pullup interlace test[/]: {e}")
       sys.exit(1)
@@ -2205,7 +2205,7 @@ def detect_interlacing(interlace_test, input_file):
     return interlace_type
 
   if interlace_type in (InterlaceType.TFF, InterlaceType.BFF):
-    cprint(f"Detected {interlace_type.value.upper()} interlacing in {input_file} ({count_summary}). "
+    cprint(f"Detected {interlace_type.upper()} interlacing in {input_file} ({count_summary}). "
            "Continuing in 10 seconds. CTRL-c to abort.")
 
     time.sleep(10)
@@ -3007,7 +3007,7 @@ def compute_deinterlace(clip):
   if clip.interlace_type not in (InterlaceType.TFF, InterlaceType.BFF):
     return []
 
-  return [Filter('yadif', [], {'parity': clip.interlace_type.value})]
+  return [Filter('yadif', [], {'parity': clip.interlace_type})]
 
 #-----------------------------------------------------------------------------------------------------------------------
 
