@@ -4,6 +4,7 @@ from ._utils import basestring
 from .dag import KwargReprNode
 from ._utils import escape_chars, get_hash_int
 from builtins import object
+import itertools
 import os
 
 
@@ -243,6 +244,11 @@ class FilterableStream(Stream):
 class InputNode(Node):
     """InputNode type"""
 
+    # Patched for ffswak: nodes are identified by their contents, so two input() calls with the same filename and
+    # options used to become one node, and ffmpeg-python refused to feed it to two filter chains
+    # (https://github.com/kkroening/ffmpeg-python/issues/880). Each call now makes its own -i.
+    _instance_count = itertools.count()
+
     def __init__(self, name, args=[], kwargs={}):
         super(InputNode, self).__init__(
             stream_spec=None,
@@ -254,6 +260,10 @@ class InputNode(Node):
             args=args,
             kwargs=kwargs,
         )
+        self.__hash = get_hash_int([super(InputNode, self).__hash__(), next(InputNode._instance_count)])
+
+    def __hash__(self):
+        return self.__hash
 
     @property
     def short_repr(self):
