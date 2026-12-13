@@ -33,7 +33,11 @@ test = [
     "pytest>=8,<9",
     "pytest-xdist>=3.8,<4",
 ]
-lint = ["ruff>=0.16,<0.17"]
+lint = [
+    "mypy>=2.4,<3",
+    "ruff>=0.16,<0.17",
+    "types-psutil>=7,<8",
+]
 package = [
     "check-manifest>=0.51,<1",
     # The build backend, so check-manifest can build the sdist without an isolated environment
@@ -63,3 +67,15 @@ ignore = [
     "smart_cut.txt",
     "benchmarks/**",
 ]
+
+[tool.mypy]
+files = ["ffswak.py"]
+python_version = "3.11"
+check_untyped_defs = true
+disallow_untyped_defs = true
+warn_unused_ignores = true
+
+# ffmpeg-python has no type information.
+[[tool.mypy.overrides]]
+module = ["ffmpeg", "ffmpeg.*"]
+ignore_missing_imports = true

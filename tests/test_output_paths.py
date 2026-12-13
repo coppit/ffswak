@@ -3,6 +3,7 @@ import importlib.util
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,6 +39,18 @@ def test_explicit_output_path_is_preserved_or_uniquified(media, collision):
     assert not list(requested.parent.glob('chosen-*.mp4'))
   assert output.is_file()
   assert output.stat().st_size > 0
+
+
+@pytest.mark.integration
+def test_source_with_an_implausible_creation_time_keeps_the_write_time(media):
+  # A camera clock that was never set records times near 1970. ffswak ignores those, leaving no creation time.
+  source = media.encode('source.mov', np.zeros((6, 64, 64, 3), dtype=np.uint8))
+  dated = media.directory / 'dated.mov'
+  run(['ffmpeg', '-v', 'error', '-i', source, '-c', 'copy', '-metadata', 'creation_time=1970-01-02T00:00:00.000000Z',
+       dated], cwd=media.directory)
+  before = time.time()
+  output = media.process('-cs', '.5', dated)
+  assert output.stat().st_mtime >= before - 1
 
 
 @pytest.fixture
