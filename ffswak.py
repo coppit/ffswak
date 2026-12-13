@@ -2940,7 +2940,6 @@ def blank_video(timeline, clip, kind):
   return [Filter('color', [], {
       'color':'black',
       'size': timeline.output_dims,
-      'duration': clip.end-clip.start,
       'rate': timeline.max_avg_frame_rate
   })]
 
@@ -3422,22 +3421,6 @@ def build_prep_command(timeline, skip_stabilization=False):
 
 #-----------------------------------------------------------------------------------------------------------------------
 
-@lru_cache
-def make_blank_1s_video(color=None, size=None, duration=1, rate=None):
-  blank_video_file = _temporary_files.create('blank.mp4', extension='.mp4')
-
-  # Ignore the requested duration and make it 1s, for speed and disk space
-  command = [CONFIG.ffmpeg, '-f', 'lavfi', '-i', f"color=color={color}:size={size}:duration=1:rate={rate}",
-             blank_video_file]
-
-  dprint_command("Blank video command", command)
-
-  run_ffmpeg(command, blank_video_file)
-
-  return blank_video_file
-
-#-----------------------------------------------------------------------------------------------------------------------
-
 def build_video_encode_command(timeline):
   f_previous_video = None
 
@@ -3464,17 +3447,14 @@ def build_video_encode_command(timeline):
       f_video = f_input.video
       video_filters = clip.video_filters
     else:
-      dprint("  - Video: Creating blank video file")
+      dprint("  - Video: Generating blank video from a lavfi input")
 
-      # Convert the "color" input source in a real file because ffmpeg-python doesn't know how to do it in the
-      # filtergraph
-      blank_video_filename = make_blank_1s_video(**clip.video_filters[0].options)
-
-      f_video = ffmpeg.input(blank_video_filename).video
-
-      video_filters = ([Filter('setpts', [f"PTS*{clip.output_duration}"], {})] +
-                       compute_fps(timeline, clip, timeline.max_avg_frame_rate) + compute_timebase(timeline) +
-                       clip.video_filters[1:])
+      # Like the silence for audio, use color as a lavfi input (-f lavfi -i color=...), since ffmpeg-python can't
+      # make a source node inside the filtergraph. The clip's output duration is how long the blank lasts.
+      blank = clip.video_filters[0].options
+      f_video = ffmpeg.input(f"color=c={blank['color']}:s={blank['size']}:r={blank['rate']}:d={clip.output_duration}",
+                             f='lavfi').video
+      video_filters = compute_timebase(timeline) + clip.video_filters[1:]
 
     dprint("    - Video filters:")
     dprint(pformat(video_filters), prefix='      ')
