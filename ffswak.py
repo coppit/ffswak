@@ -2801,7 +2801,7 @@ def parse_arguments():
     global_args, clips_argv = global_parser.parse_known_args()
 
     if clips_argv < original_args[-len(clips_argv):]:
-      cprint('[red]Found options within the input files and time ranges. Please use "--"'
+      cprint('[red]Found options within the input files and time ranges. Please use "--" '
              "to specify per-file options, or place global options before input files.[/]")
       sys.exit(1)
 
