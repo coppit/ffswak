@@ -1194,7 +1194,7 @@ def dprint(*args: Any, **kwargs: Any) -> None:
 #-----------------------------------------------------------------------------------------------------------------------
 
 # The output, as the sequence of clips that make it up. The output can be a video or audio-only.
-class Timeline(list):
+class Timeline(list['Clip']):
   # Made from the global options. Without --encoder and -D, the video encoder is the configured video_encoder and the
   # dimensions limit is max_dimensions. A preview picks its own instead.
   def __init__(self, global_args: argparse.Namespace) -> None:
@@ -1329,6 +1329,8 @@ class Timeline(list):
     for prev_clip, clip in itertools.pairwise(self):
       previous_range = old_time_ranges[prev_clip.index]
       current_range = old_time_ranges[clip.index]
+      # Clips have known end times
+      assert previous_range.end is not None and current_range.end is not None
 
       if clip.input_file != prev_clip.input_file or clip.reverse != prev_clip.reverse:
         continue
@@ -1559,7 +1561,9 @@ class Timeline(list):
   # Null value implies that there should be no video in the output.
   @property
   def max_pixel_format(self) -> str | None:
-    parsed = [parse_pixel_format(clip.pixel_format) for clip in self if clip.video_bitrate is not None]
+    # A clip with video has both a video bitrate and a pixel format
+    parsed = [parse_pixel_format(clip.pixel_format) for clip in self
+              if clip.video_bitrate is not None and clip.pixel_format is not None]
 
     if not parsed:
       return None
@@ -1752,7 +1756,7 @@ class Timeline(list):
 
     dprint("Computing output duration")
 
-    output_duration = 0
+    output_duration = 0.0
 
     for clip in self:
       dprint(f"- {clip}", paths=[Path(clip.input_file).name])
@@ -1782,7 +1786,7 @@ class Timeline(list):
 
     dprint("Estimating the size of the selected source media")
 
-    estimated_file_size = 0
+    estimated_file_size = 0.0
 
     for clip in self:
       dprint(f"- {clip}", paths=[Path(clip.input_file).name])
@@ -1836,7 +1840,6 @@ class Clip:
     self.input_file = input_file
     self.index = index
     self.start = start
-    self.end = end
     self.crop = crop
     self.speedup = speedup
     self.rotate = rotate
@@ -1860,12 +1863,12 @@ class Clip:
     self._set_attributes()
 
     # We have to do this after _set_attributes(), when the input duration becomes known
-    self._normalize_end_time()
+    self.end = self._normalized_end_time(end)
 
     self._set_stabilization_parameters()
 
-    self.video_filters: list[Filter] | None = None
-    self.audio_filters: list[Filter] | None = None
+    self.video_filters: list[Filter] = []
+    self.audio_filters: list[Filter] = []
 
     self.video_transition_filter: Filter | None = None
     self.audio_transition_filter: Filter | None = None
@@ -1898,7 +1901,7 @@ class Clip:
   #---------------------------------------------------------------------------------------------------------------------
 
   def _set_attributes(self) -> None:
-    self.input_dims, self.input_duration, self.source_metadata = None, None, None
+    self.input_dims = None
     self.video_bitrate, self.audio_bitrate, self.avg_frame_rate = None, None, None
     self.audio_stream_index, self.audio_codec = None, None
     self.video_codec, self.pixel_format, self.color_space = None, None, None
@@ -1912,11 +1915,11 @@ class Clip:
 
       try:
         # A missing duration raises TypeError, handled below.
-        self.input_duration = float(format_info.get('duration'))  # type: ignore[arg-type]
+        self.input_duration: float = float(format_info.get('duration'))  # type: ignore[arg-type]
       except (TypeError, ValueError):
         self._probe_metadata_error(self.input_file, 'format duration')
 
-      self.source_metadata = dict(format_info.get('tags') or {})
+      self.source_metadata: dict[str, str] = dict(format_info.get('tags') or {})
 
       # Get the streams information
       streams = probe_result.get('streams', [])
@@ -2028,30 +2031,28 @@ class Clip:
   # Include overhead
   @property
   def overall_bitrate(self) -> float:
-    assert self.input_duration is not None
     return Path(self.input_file).stat().st_size / self.input_duration
 
   #---------------------------------------------------------------------------------------------------------------------
 
   @property
-  def output_duration(self) -> float | None:
-    if self.end is None or self.start is None or self.speedup is None:
-      return None
-
+  def output_duration(self) -> float:
     return (self.end - self.start) / self.speedup
 
   #---------------------------------------------------------------------------------------------------------------------
 
-  def _normalize_end_time(self) -> None:
-    assert self.input_duration is not None
+  def _normalized_end_time(self, end: float | None) -> float:
+    if end is None:
+      return self.input_duration
 
-    if self.end is None:
-      self.end = self.input_duration
-    elif self.end > self.input_duration:
-      raise argparse.ArgumentTypeError(f"End time {self.end} cannot be after the video length "
+    if end > self.input_duration:
+      raise argparse.ArgumentTypeError(f"End time {end} cannot be after the video length "
                                        f'{self.input_duration} for input "{self.input_file}".')
-    elif self.start >= self.end:
+
+    if self.start >= end:
       raise argparse.ArgumentTypeError("Start time must be before end time.")
+
+    return end
 
   #---------------------------------------------------------------------------------------------------------------------
 
@@ -2100,11 +2101,7 @@ class Clip:
   def __str__(self) -> str:
     speedup_str = '' if self.speedup == 1 else f" {self.speedup}x"
 
-    # Until the input's duration is known, a clip that runs to the end of its input has no end time.
-    if self.reverse and self.end is not None:
-      time_range = TimeRange(self.end, self.start)
-    else:
-      time_range = TimeRange(self.start, self.end)
+    time_range = TimeRange(self.end, self.start) if self.reverse else TimeRange(self.start, self.end)
 
     return f"Clip {self.index} ({Path(self.input_file).name} {time_range}{speedup_str})"
 
@@ -2978,12 +2975,13 @@ def encoded_file_not_much_smaller(timeline: Timeline) -> bool:
 
   output_size = Path(timeline.output_file).stat().st_size
 
+  packet_sizes = [clip.source_packet_size for clip in timeline if clip.source_packet_size is not None]
+
   if len(timeline) == 1 and (timeline[0].start, timeline[0].end) == (0, timeline[0].input_duration):
     input_size: float = Path(timeline[0].input_file).stat().st_size
     comparison = 'original size'
-  elif (all(clip.source_packet_size is not None for clip in timeline) and
-        sum(clip.source_packet_size for clip in timeline) > 0):
-    input_size = sum(clip.source_packet_size for clip in timeline)
+  elif len(packet_sizes) == len(timeline) and sum(packet_sizes) > 0:
+    input_size = sum(packet_sizes)
     comparison = 'source media size, excluding container overhead,'
   else:
     input_size = timeline.estimated_file_size
@@ -3334,10 +3332,11 @@ def compute_color(clip: Clip, timeline: Timeline) -> list[Filter]:
   # YUV clips, using the first clip's matrix. Leave unknown and HDR matrices alone.
   visual_clips = [item for item in timeline if item.video_bitrate is not None]
   matrices = [item.color_space for item in visual_clips]
+  # A clip with video has a pixel format
+  pixel_formats = [item.pixel_format for item in visual_clips if item.pixel_format is not None]
   sdr_matrices = {'bt709', 'bt470bg', 'smpte170m', 'smpte240m', 'fcc'}
   if (len(set(matrices)) > 1 and all(matrix in sdr_matrices for matrix in matrices)
-      and all(parse_pixel_format(item.pixel_format).family in ('yuv', 'yuvj', 'yuva')
-              for item in visual_clips)):
+      and all(parse_pixel_format(pixel_format).family in ('yuv', 'yuvj', 'yuva') for pixel_format in pixel_formats)):
     target = matrices[0]
     return [Filter('scale', [], {'in_color_matrix': clip.color_space, 'out_color_matrix': target,
                                  'out_range': 'limited'}),
@@ -3446,7 +3445,7 @@ def build_av_filters(timeline: Timeline, kind: str, skip_stabilization: bool) ->
 
   # Video and audio cross-fade transitions
   if kind == 'encode':
-    offset = 0
+    offset = 0.0
 
     for clip in timeline:
       # Transition starts before the end of the previous clip.
@@ -3579,6 +3578,7 @@ def build_video_encode_command(timeline: Timeline) -> FfmpegStream:
       dprint(pformat(clip.video_transition_filter), prefix='    ')
 
       transition = clip.video_transition_filter
+      assert transition is not None
       f_video = ffmpeg.filter([f_previous_video, f_video], transition.name, *transition.args,
                               **transition.options)
 
@@ -3637,6 +3637,7 @@ def build_audio_encode_command(timeline: Timeline) -> FfmpegStream | None:
       dprint(pformat(clip.audio_transition_filter), prefix='      ')
 
       transition = clip.audio_transition_filter
+      assert transition is not None
       f_audio = ffmpeg.filter([f_previous_audio, f_audio], transition.name, *transition.args,
                               **transition.options)
 
@@ -3786,6 +3787,7 @@ def build_copy_command(timeline: Timeline) -> FfmpegStream | None:
   params: dict[str, str | int] = {'filename': clip.input_file}
 
   if clip.rotate:
+    assert clip.presentation_rotation is not None
     params['display_rotation'] = int(-(-clip.presentation_rotation + clip.rotate))
 
   f_input = ffmpeg.input(**params)
@@ -4207,7 +4209,7 @@ class OutputSizeEstimator:
 
     # Match the baseline that encoded_file_not_much_smaller() uses where possible.
     if (clip.start, clip.end) == (0, clip.input_duration):
-      self.baseline = Path(clip.input_file).stat().st_size
+      self.baseline: float = Path(clip.input_file).stat().st_size
     else:
       self.baseline = clip.overall_bitrate * (clip.end - clip.start)
 
@@ -4364,7 +4366,14 @@ def prepare(timeline: Timeline) -> None:
     # vidstabtransform's smoothing radius covers 2*smoothing+1 frames.
     # This is a quality warning, not a hard minimum imposed by libvidstab.
     # A single clip keeps its frames after speedup; multiple clips are resampled.
-    analysis_fps = (clip.avg_frame_rate * clip.speedup if len(timeline) == 1 else timeline.max_avg_frame_rate)
+    analysis_fps: Fraction | float | None
+
+    if len(timeline) == 1:
+      assert clip.avg_frame_rate is not None
+      analysis_fps = clip.avg_frame_rate * clip.speedup
+    else:
+      analysis_fps = timeline.max_avg_frame_rate
+
     assert analysis_fps is not None
     smoothing_frames = 1 if clip.tripod is not None else 2 * clip.smoothing + 1
     recommended_frames = max(2, smoothing_frames)
@@ -4470,8 +4479,10 @@ def copy_video(timeline: Timeline) -> bool:
 
   clip = timeline[0]
 
-  # Literally copy the file if there are no changes.
-  if (clip.video_filters == [] and clip.audio_filters == [] and
+  # Literally copy the file if there are no changes. The output must have both video and audio, since the input file
+  # has whatever streams the input has, such as audio that -v 0 removes.
+  if (timeline.max_video_bitrate is not None and timeline.max_audio_bitrate is not None and
+      clip.video_filters == [] and clip.audio_filters == [] and
       Path(clip.input_file).suffix.lower() == Path(timeline.output_file).suffix.lower()):
     cprint("[violet]Deleting the encoded file and copying the video (since there were no changes other than "
            "re-encoding) to avoid quality loss")

@@ -11,6 +11,8 @@ and ffswak uses [semantic versioning](https://semver.org/).
   stops with an error that explains how to avoid it, instead of hanging forever. FFmpeg 9.1's `aac` encoder hangs on
   silence followed by sound ([FFmpeg issue 25580](https://code.ffmpeg.org/FFmpeg/FFmpeg/issues/25580)). Use another
   audio encoder, such as `aac_at` on a Mac, or another FFmpeg version.
+- An input whose recorded creation time is before 1971, as from a camera whose clock was never set, no longer makes
+  ffswak fail after the encode has finished. The output keeps the time it was written as its modification time.
 
 ## [0.3.0] - 2026-12-07
 
